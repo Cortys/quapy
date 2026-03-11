@@ -28,6 +28,7 @@ from quapy.method import _bayesian
 # Abstract classes
 # ------------------------------------
 
+
 class AggregativeQuantifier(BaseQuantifier, ABC):
     """
     Abstract class for quantification methods that base their estimations on the aggregation of classification
@@ -56,51 +57,60 @@ class AggregativeQuantifier(BaseQuantifier, ABC):
         the training data be wasted.
     """
 
-    def __init__(self,
-                 classifier: Union[None,BaseEstimator],
-                 fit_classifier:bool=True,
-                 val_split:Union[int,float,tuple,None]=5):
+    def __init__(
+        self,
+        classifier: Union[None, BaseEstimator],
+        fit_classifier: bool = True,
+        val_split: Union[int, float, tuple, None] = 5,
+    ):
 
         self.classifier = qp._get_classifier(classifier)
         self.fit_classifier = fit_classifier
         self.val_split = val_split
 
         # basic type checks
-        assert hasattr(self.classifier, 'fit'), \
-            f'the classifier does not implement "fit"'
+        assert hasattr(self.classifier, "fit"), f'the classifier does not implement "fit"'
 
-        assert isinstance(fit_classifier, bool), \
-            f'unexpected type for {fit_classifier=}; must be True or False'
+        assert isinstance(fit_classifier, bool), f"unexpected type for {fit_classifier=}; must be True or False"
 
         # val_split is indicated as a number of folds for cross-validation
         if isinstance(val_split, int):
-            assert val_split > 1, \
-                (f'when {val_split=} is indicated as an integer, it represents the number of folds in a kFCV '
-                 f'and must thus be >1')
-            if val_split==5 and not fit_classifier:
-                print(f'Warning: {val_split=} will be ignored when the classifier is already trained '
-                      f'({fit_classifier=}). Parameter {self.val_split=} will be set to None. Set {val_split=} '
-                      f'to None to avoid this warning.')
-                self.val_split=None
-            if val_split!=5:
-                assert fit_classifier, (f'Parameter {val_split=} has been modified, but {fit_classifier=} '
-                                        f'indicates the classifier should not be retrained.')
+            assert val_split > 1, (
+                f"when {val_split=} is indicated as an integer, it represents the number of folds in a kFCV "
+                f"and must thus be >1"
+            )
+            if val_split == 5 and not fit_classifier:
+                print(
+                    f"Warning: {val_split=} will be ignored when the classifier is already trained "
+                    f"({fit_classifier=}). Parameter {self.val_split=} will be set to None. Set {val_split=} "
+                    f"to None to avoid this warning."
+                )
+                self.val_split = None
+            if val_split != 5:
+                assert fit_classifier, (
+                    f"Parameter {val_split=} has been modified, but {fit_classifier=} "
+                    f"indicates the classifier should not be retrained."
+                )
         # val_split is indicated as a fraction of validation instances
         elif isinstance(val_split, float):
-            assert 0 < val_split < 1, \
-                (f'when {val_split=} is indicated as a float, it represents the fraction of training instances '
-                 f'to be used for validation, and must thus be in the range (0,1)')
-            assert fit_classifier, (f'when {val_split=} is indicated as a float (the fraction of training instances '
-                                    f'to be used for validation), the parameter {fit_classifier=} must be True')
+            assert 0 < val_split < 1, (
+                f"when {val_split=} is indicated as a float, it represents the fraction of training instances "
+                f"to be used for validation, and must thus be in the range (0,1)"
+            )
+            assert fit_classifier, (
+                f"when {val_split=} is indicated as a float (the fraction of training instances "
+                f"to be used for validation), the parameter {fit_classifier=} must be True"
+            )
         # val_split is indicated as a validation collection (X,y)
         elif isinstance(val_split, tuple):
-            assert len(val_split) == 2, \
-                (f'when {val_split=} is indicated as a tuple, it represents the collection (X,y) on which the '
-                 f'validation must be performed, but this seems to have different cardinality')
+            assert len(val_split) == 2, (
+                f"when {val_split=} is indicated as a tuple, it represents the collection (X,y) on which the "
+                f"validation must be performed, but this seems to have different cardinality"
+            )
         elif val_split is None:
             pass
         else:
-            raise ValueError(f'unexpected type for {val_split=}')
+            raise ValueError(f"unexpected type for {val_split=}")
 
         # classifier is fitted?
         try:
@@ -112,10 +122,11 @@ class AggregativeQuantifier(BaseQuantifier, ABC):
         # consistency checks: fit_classifier?
         if self.fit_classifier:
             if fitted:
-                raise RuntimeWarning(f'the classifier is already fitted, but {fit_classifier=} was requested')
+                raise RuntimeWarning(f"the classifier is already fitted, but {fit_classifier=} was requested")
         else:
-            assert fitted, (f'{fit_classifier=} requires the classifier to be already trained, '
-                            f'but this does not seem to be')
+            assert fitted, (
+                f"{fit_classifier=} requires the classifier to be already trained, but this does not seem to be"
+            )
 
     def _check_init_parameters(self):
         """
@@ -140,7 +151,7 @@ class AggregativeQuantifier(BaseQuantifier, ABC):
         empty_classes = np.argwhere(sample_prevs == 0).flatten()
         if len(empty_classes) > 0:
             empty_class_names = self.classes_[empty_classes]
-            raise ValueError(f'classes {empty_class_names} have no training examples')
+            raise ValueError(f"classes {empty_class_names} have no training examples")
 
     def fit(self, X, y):
         """
@@ -170,17 +181,17 @@ class AggregativeQuantifier(BaseQuantifier, ABC):
 
         predictions, labels = None, None
         if isinstance(self.val_split, int):
-            assert self.fit_classifier, f'{self.__class__}: unexpected value for {self.fit_classifier=}'
+            assert self.fit_classifier, f"{self.__class__}: unexpected value for {self.fit_classifier=}"
             num_folds = self.val_split
-            n_jobs = self.n_jobs if hasattr(self, 'n_jobs') else qp._get_njobs(None)
+            n_jobs = self.n_jobs if hasattr(self, "n_jobs") else qp._get_njobs(None)
             predictions = cross_val_predict(
                 self.classifier, X, y, cv=num_folds, n_jobs=n_jobs, method=self._classifier_method()
             )
             labels = y
             self.classifier.fit(X, y)
         elif isinstance(self.val_split, float):
-            assert self.fit_classifier, f'unexpected value for {self.fit_classifier=}'
-            train_prop = 1. - self.val_split
+            assert self.fit_classifier, f"unexpected value for {self.fit_classifier=}"
+            train_prop = 1.0 - self.val_split
             Xtr, Xval, ytr, yval = train_test_split(X, y, train_size=train_prop, stratify=y)
             self.classifier.fit(Xtr, ytr)
             predictions = self.classify(Xval)
@@ -198,7 +209,7 @@ class AggregativeQuantifier(BaseQuantifier, ABC):
             else:
                 predictions, labels = self.classify(X), y
         else:
-            raise ValueError(f'unexpected type for {self.val_split=}')
+            raise ValueError(f"unexpected type for {self.val_split=}")
 
         return predictions, labels
 
@@ -248,7 +259,7 @@ class AggregativeQuantifier(BaseQuantifier, ABC):
 
         :return: string
         """
-        return 'decision_function'
+        return "decision_function"
 
     def _check_classifier(self, adapt_if_necessary=False):
         """
@@ -257,8 +268,9 @@ class AggregativeQuantifier(BaseQuantifier, ABC):
 
         :param adapt_if_necessary: unused unless overridden
         """
-        assert hasattr(self.classifier, self._classifier_method()), \
+        assert hasattr(self.classifier, self._classifier_method()), (
             f"the method does not implement the required {self._classifier_method()} method"
+        )
 
     def predict(self, X):
         """
@@ -306,7 +318,7 @@ class AggregativeCrispQuantifier(AggregativeQuantifier, ABC):
 
         :return: the string "predict", i.e., the standard method name for scikit-learn hard predictions
         """
-        return 'predict'
+        return "predict"
 
 
 class AggregativeSoftQuantifier(AggregativeQuantifier, ABC):
@@ -325,7 +337,7 @@ class AggregativeSoftQuantifier(AggregativeQuantifier, ABC):
 
         :return: the string "predict_proba", i.e., the standard method name for scikit-learn soft predictions
         """
-        return 'predict_proba'
+        return "predict_proba"
 
     def _check_classifier(self, adapt_if_necessary=False):
         """
@@ -339,17 +351,20 @@ class AggregativeSoftQuantifier(AggregativeQuantifier, ABC):
         """
         if not hasattr(self.classifier, self._classifier_method()):
             if adapt_if_necessary:
-                print(f'warning: The learner {self.classifier.__class__.__name__} does not seem to be '
-                      f'probabilistic. The learner will be calibrated (using CalibratedClassifierCV).')
+                print(
+                    f"warning: The learner {self.classifier.__class__.__name__} does not seem to be "
+                    f"probabilistic. The learner will be calibrated (using CalibratedClassifierCV)."
+                )
                 self.classifier = CalibratedClassifierCV(self.classifier, cv=5)
             else:
-                raise AssertionError(f'error: The learner {self.classifier.__class__.__name__} does not '
-                                     f'seem to be probabilistic. The learner cannot be calibrated since '
-                                     f'fit_classifier is set to False')
+                raise AssertionError(
+                    f"error: The learner {self.classifier.__class__.__name__} does not "
+                    f"seem to be probabilistic. The learner cannot be calibrated since "
+                    f"fit_classifier is set to False"
+                )
 
 
 class BinaryAggregativeQuantifier(AggregativeQuantifier, BinaryQuantifier):
-
     @property
     def pos_label(self):
         return self.classifier.classes_[1]
@@ -372,7 +387,8 @@ class CC(AggregativeCrispQuantifier):
 
     :param classifier: a sklearn's Estimator that generates a classifier
     """
-    def __init__(self, classifier: BaseEstimator = None, fit_classifier: bool = True):
+
+    def __init__(self, classifier: BaseEstimator | None = None, fit_classifier: bool = True):
         super().__init__(classifier, fit_classifier, val_split=None)
 
     def aggregation_fit(self, classif_predictions, labels):
@@ -402,7 +418,7 @@ class PCC(AggregativeSoftQuantifier):
     :param classifier: a sklearn's Estimator that generates a classifier
     """
 
-    def __init__(self, classifier: BaseEstimator = None, fit_classifier: bool = True):
+    def __init__(self, classifier: BaseEstimator | None = None, fit_classifier: bool = True):
         super().__init__(classifier, fit_classifier, val_split=None)
 
     def aggregation_fit(self, classif_predictions, labels):
@@ -467,14 +483,14 @@ class ACC(AggregativeCrispQuantifier):
     """
 
     def __init__(
-            self,
-            classifier: BaseEstimator = None,
-            fit_classifier = True,
-            val_split = 5,
-            solver: Literal['minimize', 'exact', 'exact-raise', 'exact-cc'] = 'minimize',
-            method: Literal['inversion', 'invariant-ratio'] = 'inversion',
-            norm: Literal['clip', 'mapsimplex', 'condsoftmax'] = 'clip',
-            n_jobs=None,
+        self,
+        classifier: BaseEstimator | None = None,
+        fit_classifier=True,
+        val_split=5,
+        solver: Literal["minimize", "exact", "exact-raise", "exact-cc"] = "minimize",
+        method: Literal["inversion", "invariant-ratio"] = "inversion",
+        norm: Literal["clip", "mapsimplex", "condsoftmax"] = "clip",
+        n_jobs=None,
     ):
         super().__init__(classifier, fit_classifier, val_split)
         self.n_jobs = qp._get_njobs(n_jobs)
@@ -482,9 +498,9 @@ class ACC(AggregativeCrispQuantifier):
         self.method = method
         self.norm = norm
 
-    SOLVERS = ['exact', 'minimize', 'exact-raise', 'exact-cc']
-    METHODS = ['inversion', 'invariant-ratio']
-    NORMALIZATIONS = ['clip', 'mapsimplex', 'condsoftmax', None]
+    SOLVERS = ["exact", "minimize", "exact-raise", "exact-cc"]
+    METHODS = ["inversion", "invariant-ratio"]
+    NORMALIZATIONS = ["clip", "mapsimplex", "condsoftmax", None]
 
     @classmethod
     def newInvariantRatioEstimation(cls, classifier: BaseEstimator, fit_classifier=True, val_split=5, n_jobs=None):
@@ -509,7 +525,14 @@ class ACC(AggregativeCrispQuantifier):
 
         :return: an instance of ACC configured so that it implements the Invariant Ratio Estimator
         """
-        return ACC(classifier, fit_classifier=fit_classifier, val_split=val_split, method='invariant-ratio', norm='mapsimplex', n_jobs=n_jobs)
+        return ACC(
+            classifier,
+            fit_classifier=fit_classifier,
+            val_split=val_split,
+            method="invariant-ratio",
+            norm="mapsimplex",
+            n_jobs=n_jobs,
+        )
 
     def _check_init_parameters(self):
         if self.solver not in ACC.SOLVERS:
@@ -610,14 +633,14 @@ class PACC(AggregativeSoftQuantifier):
     """
 
     def __init__(
-            self,
-            classifier: BaseEstimator = None,
-            fit_classifier=True,
-            val_split=5,
-            solver: Literal['minimize', 'exact', 'exact-raise', 'exact-cc'] = 'minimize',
-            method: Literal['inversion', 'invariant-ratio'] = 'inversion',
-            norm: Literal['clip', 'mapsimplex', 'condsoftmax'] = 'clip',
-            n_jobs=None
+        self,
+        classifier: BaseEstimator | None = None,
+        fit_classifier=True,
+        val_split=5,
+        solver: Literal["minimize", "exact", "exact-raise", "exact-cc"] = "minimize",
+        method: Literal["inversion", "invariant-ratio"] = "inversion",
+        norm: Literal["clip", "mapsimplex", "condsoftmax"] = "clip",
+        n_jobs=None,
     ):
         super().__init__(classifier, fit_classifier, val_split)
         self.n_jobs = qp._get_njobs(n_jobs)
@@ -717,16 +740,24 @@ class EMQ(AggregativeSoftQuantifier):
 
     MAX_ITER = 1000
     EPSILON = 1e-4
-    ON_CALIB_ERROR_VALUES = ['raise', 'backup']
-    CALIB_OPTIONS = [None, 'nbvs', 'bcts', 'ts', 'vs']
+    ON_CALIB_ERROR_VALUES = ["raise", "backup"]
+    CALIB_OPTIONS = [None, "nbvs", "bcts", "ts", "vs"]
 
-    def __init__(self, classifier: BaseEstimator = None, fit_classifier=True, val_split=None, exact_train_prev=True,
-                 calib=None, on_calib_error='raise', n_jobs=None):
+    def __init__(
+        self,
+        classifier: BaseEstimator | None = None,
+        fit_classifier=True,
+        val_split=None,
+        exact_train_prev=True,
+        calib=None,
+        on_calib_error="raise",
+        n_jobs=None,
+    ):
 
-        assert calib in EMQ.CALIB_OPTIONS, \
-            f'invalid value for {calib=}; valid ones are {EMQ.CALIB_OPTIONS}'
-        assert on_calib_error in EMQ.ON_CALIB_ERROR_VALUES, \
-            f'invalid value for {on_calib_error=}; valid ones are {EMQ.ON_CALIB_ERROR_VALUES}'
+        assert calib in EMQ.CALIB_OPTIONS, f"invalid value for {calib=}; valid ones are {EMQ.CALIB_OPTIONS}"
+        assert on_calib_error in EMQ.ON_CALIB_ERROR_VALUES, (
+            f"invalid value for {on_calib_error=}; valid ones are {EMQ.ON_CALIB_ERROR_VALUES}"
+        )
 
         super().__init__(classifier, fit_classifier, val_split)
         self.exact_train_prev = exact_train_prev
@@ -763,21 +794,32 @@ class EMQ(AggregativeSoftQuantifier):
 
         :return: An instance of EMQ with BCTS
         """
-        return EMQ(classifier, fit_classifier=fit_classifier, val_split=val_split, exact_train_prev=False,
-                   calib='bcts', on_calib_error=on_calib_error, n_jobs=n_jobs)
+        return EMQ(
+            classifier,
+            fit_classifier=fit_classifier,
+            val_split=val_split,
+            exact_train_prev=False,
+            calib="bcts",
+            on_calib_error=on_calib_error,
+            n_jobs=n_jobs,
+        )
 
     def _check_init_parameters(self):
         if self.val_split is not None:
             if self.exact_train_prev and self.calib is None:
-                raise RuntimeWarning(f'The parameter {self.val_split=} was specified for EMQ, while the parameters '
-                                     f'{self.exact_train_prev=} and {self.calib=}. This has no effect and causes an '
-                                     f'unnecessary overload.')
+                raise RuntimeWarning(
+                    f"The parameter {self.val_split=} was specified for EMQ, while the parameters "
+                    f"{self.exact_train_prev=} and {self.calib=}. This has no effect and causes an "
+                    f"unnecessary overload."
+                )
         else:
             if self.calib is not None:
-                print(f'[warning] The parameter {self.calib=} requires the val_split be different from None. '
-                      f'This parameter will be set to 5. To avoid this warning, set this value to a float value '
-                      f'indicating the proportion of training data to be used as validation, or to an integer '
-                      f'indicating the number of folds for kFCV.')
+                print(
+                    f"[warning] The parameter {self.calib=} requires the val_split be different from None. "
+                    f"This parameter will be set to 5. To avoid this warning, set this value to a float value "
+                    f"indicating the proportion of training data to be used as validation, or to an integer "
+                    f"indicating the number of folds for kFCV."
+                )
                 self.val_split = 5
 
     def classify(self, X):
@@ -804,23 +846,24 @@ class EMQ(AggregativeSoftQuantifier):
         try:
             self.calibration_function = calibrator(P, np.eye(n_classes)[y], posterior_supplied=True)
         except Exception as e:
-            if self.on_calib_error == 'raise':
-                raise RuntimeError(f'calibration {self.calib} failed at fit time: {e}')
-            elif self.on_calib_error == 'backup':
+            if self.on_calib_error == "raise":
+                raise RuntimeError(f"calibration {self.calib} failed at fit time: {e}")
+            elif self.on_calib_error == "backup":
                 self.calibration_function = lambda P: P
 
     def _calibrate_if_requested(self, uncalib_posteriors):
-        if hasattr(self, 'calibration_function') and self.calibration_function is not None:
+        if hasattr(self, "calibration_function") and self.calibration_function is not None:
             try:
                 calib_posteriors = self.calibration_function(uncalib_posteriors)
             except Exception as e:
-                if self.on_calib_error == 'raise':
-                    raise RuntimeError(f'calibration {self.calib} failed at predict time: {e}')
-                elif self.on_calib_error == 'backup':
+                if self.on_calib_error == "raise":
+                    raise RuntimeError(f"calibration {self.calib} failed at predict time: {e}")
+                elif self.on_calib_error == "backup":
                     calib_posteriors = uncalib_posteriors
                 else:
-                    raise ValueError(f'unexpected {self.on_calib_error=}; '
-                                     f'valid options are {EMQ.ON_CALIB_ERROR_VALUES}')
+                    raise ValueError(
+                        f"unexpected {self.on_calib_error=}; valid options are {EMQ.ON_CALIB_ERROR_VALUES}"
+                    )
             return calib_posteriors
         return uncalib_posteriors
 
@@ -839,25 +882,27 @@ class EMQ(AggregativeSoftQuantifier):
         requires_predictions = (self.calib is not None) or (not self.exact_train_prev)
         if P is None and requires_predictions:
             # classifier predictions were not generated because val_split=None
-            raise ArgumentError(self.val_split, self.__class__.__name__ +
-                                ": Classifier predictions for the aggregative fit were not generated because "
-                                "val_split=None. This usually happens when you enable calibrations or heuristics "
-                                "during model selection but left val_split set to its default value (None). "
-                                "Please provide one of the following values for val_split: (i) an integer >1 "
-                                "(e.g. val_split=5) for k-fold cross-validation; (ii) a float in (0,1) (e.g. "
-                                "val_split=0.3) for a proportion split; or (iii) a tuple (X, y) with explicit "
-                                "validation data")
+            raise ArgumentError(
+                self.val_split,
+                self.__class__.__name__ + ": Classifier predictions for the aggregative fit were not generated because "
+                "val_split=None. This usually happens when you enable calibrations or heuristics "
+                "during model selection but left val_split set to its default value (None). "
+                "Please provide one of the following values for val_split: (i) an integer >1 "
+                "(e.g. val_split=5) for k-fold cross-validation; (ii) a float in (0,1) (e.g. "
+                "val_split=0.3) for a proportion split; or (iii) a tuple (X, y) with explicit "
+                "validation data",
+            )
 
         if self.calib is not None:
             calibrator = {
-                'nbvs': NoBiasVectorScaling(),
-                'bcts': TempScaling(bias_positions='all'),
-                'ts': TempScaling(),
-                'vs': VectorScaling()
+                "nbvs": NoBiasVectorScaling(),
+                "bcts": TempScaling(bias_positions="all"),
+                "ts": TempScaling(),
+                "vs": VectorScaling(),
             }.get(self.calib, None)
 
             if calibrator is None:
-                raise ValueError(f'invalid value for {self.calib=}; valid ones are {EMQ.CALIB_OPTIONS}')
+                raise ValueError(f"invalid value for {self.calib=}; valid ones are {EMQ.CALIB_OPTIONS}")
 
             self._fit_calibration(calibrator, P, y)
 
@@ -922,7 +967,7 @@ class EMQ(AggregativeSoftQuantifier):
             s += 1
 
         if not converged:
-            print('[warning] the method has reached the maximum number of iterations; it might have not converged')
+            print("[warning] the method has reached the maximum number of iterations; it might have not converged")
 
         return qs, ps
 
@@ -950,7 +995,7 @@ class HDy(AggregativeSoftQuantifier, BinaryAggregativeQuantifier):
         for `k`); or as a tuple (X,y) defining the specific set of data to use for validation.
     """
 
-    def __init__(self, classifier: BaseEstimator = None, fit_classifier=True, val_split=5):
+    def __init__(self, classifier: BaseEstimator | None = None, fit_classifier=True, val_split=5):
         super().__init__(classifier, fit_classifier, val_split)
 
     def aggregation_fit(self, classif_predictions, labels):
@@ -1036,8 +1081,16 @@ class DyS(AggregativeSoftQuantifier, BinaryAggregativeQuantifier):
     :param n_jobs: number of parallel workers.
     """
 
-    def __init__(self, classifier: BaseEstimator = None, fit_classifier=True, val_split=5, n_bins=8,
-                 divergence: Union[str, Callable] = 'HD', tol=1e-05, n_jobs=None):
+    def __init__(
+        self,
+        classifier: BaseEstimator | None = None,
+        fit_classifier=True,
+        val_split=5,
+        n_bins=8,
+        divergence: Union[str, Callable] = "HD",
+        tol=1e-05,
+        n_jobs=None,
+    ):
         super().__init__(classifier, fit_classifier, val_split)
         self.tol = tol
         self.divergence = divergence
@@ -1108,7 +1161,7 @@ class SMM(AggregativeSoftQuantifier, BinaryAggregativeQuantifier):
         for `k`); or as a tuple (X,y) defining the specific set of data to use for validation.
     """
 
-    def __init__(self, classifier: BaseEstimator = None, fit_classifier=True, val_split=5):
+    def __init__(self, classifier: BaseEstimator | None = None, fit_classifier=True, val_split=5):
         super().__init__(classifier, fit_classifier, val_split)
 
     def aggregation_fit(self, classif_predictions, labels):
@@ -1163,8 +1216,17 @@ class DMy(AggregativeSoftQuantifier):
     :param n_jobs: number of parallel workers (default None)
     """
 
-    def __init__(self, classifier: BaseEstimator = None, fit_classifier=True, val_split=5, nbins=8,
-                 divergence: Union[str, Callable] = 'HD', cdf=False, search='optim_minimize', n_jobs=None):
+    def __init__(
+        self,
+        classifier: BaseEstimator | None = None,
+        fit_classifier=True,
+        val_split=5,
+        nbins=8,
+        divergence: Union[str, Callable] = "HD",
+        cdf=False,
+        search="optim_minimize",
+        n_jobs=None,
+    ):
         super().__init__(classifier, fit_classifier, val_split)
         self.nbins = nbins
         self.divergence = divergence
@@ -1216,7 +1278,7 @@ class DMy(AggregativeSoftQuantifier):
             func=self._get_distributions,
             args=[posteriors[true_labels == cat] for cat in range(n_classes)],
             n_jobs=self.n_jobs,
-            backend='threading'
+            backend="threading",
         )
 
     def aggregate(self, posteriors: np.ndarray):
@@ -1243,7 +1305,7 @@ class DMy(AggregativeSoftQuantifier):
         return F.argmin_prevalence(loss, n_classes, method=self.search)
 
 
-def newELM(svmperf_base=None, loss='01', C=1):
+def newELM(svmperf_base=None, loss="01", C=1):
     """
     Explicit Loss Minimization (ELM) quantifiers.
     Quantifiers based on ELM represent a family of methods based on structured output learning;
@@ -1264,9 +1326,10 @@ def newELM(svmperf_base=None, loss='01', C=1):
         underlying classifier
     """
     if svmperf_base is None:
-        svmperf_base = qp.environ['SVMPERF_HOME']
-    assert svmperf_base is not None, \
-        'param svmperf_base was not specified, and the variable SVMPERF_HOME has not been set in the environment'
+        svmperf_base = qp.environ["SVMPERF_HOME"]
+    assert svmperf_base is not None, (
+        "param svmperf_base was not specified, and the variable SVMPERF_HOME has not been set in the environment"
+    )
     return CC(SVMperf(svmperf_base, loss=loss, C=C))
 
 
@@ -1293,7 +1356,7 @@ def newSVMQ(svmperf_base=None, C=1):
     :return: returns an instance of CC set to work with SVMperf (with loss and C set properly) as the
         underlying classifier
     """
-    return newELM(svmperf_base, loss='q', C=C)
+    return newELM(svmperf_base, loss="q", C=C)
 
 
 def newSVMKLD(svmperf_base=None, C=1):
@@ -1318,7 +1381,7 @@ def newSVMKLD(svmperf_base=None, C=1):
     :return: returns an instance of CC set to work with SVMperf (with loss and C set properly) as the
         underlying classifier
     """
-    return newELM(svmperf_base, loss='kld', C=C)
+    return newELM(svmperf_base, loss="kld", C=C)
 
 
 def newSVMKLD(svmperf_base=None, C=1):
@@ -1344,7 +1407,7 @@ def newSVMKLD(svmperf_base=None, C=1):
     :return: returns an instance of CC set to work with SVMperf (with loss and C set properly) as the
         underlying classifier
     """
-    return newELM(svmperf_base, loss='nkld', C=C)
+    return newELM(svmperf_base, loss="nkld", C=C)
 
 
 def newSVMAE(svmperf_base=None, C=1):
@@ -1369,7 +1432,7 @@ def newSVMAE(svmperf_base=None, C=1):
     :return: returns an instance of CC set to work with SVMperf (with loss and C set properly) as the
         underlying classifier
     """
-    return newELM(svmperf_base, loss='mae', C=C)
+    return newELM(svmperf_base, loss="mae", C=C)
 
 
 def newSVMRAE(svmperf_base=None, C=1):
@@ -1394,7 +1457,7 @@ def newSVMRAE(svmperf_base=None, C=1):
     :return: returns an instance of CC set to work with SVMperf (with loss and C set properly) as the
         underlying classifier
     """
-    return newELM(svmperf_base, loss='mrae', C=C)
+    return newELM(svmperf_base, loss="mrae", C=C)
 
 
 class OneVsAllAggregative(OneVsAllGeneric, AggregativeQuantifier):
@@ -1413,13 +1476,13 @@ class OneVsAllAggregative(OneVsAllGeneric, AggregativeQuantifier):
         is removed and no longer available at predict time.
     """
 
-    def __init__(self, binary_quantifier=None, n_jobs=None, parallel_backend='multiprocessing'):
+    def __init__(self, binary_quantifier=None, n_jobs=None, parallel_backend="multiprocessing"):
         if binary_quantifier is None:
             binary_quantifier = PACC()
-        assert isinstance(binary_quantifier, BaseQuantifier), \
-            f'{binary_quantifier} does not seem to be a Quantifier'
-        assert isinstance(binary_quantifier, AggregativeQuantifier), \
-            f'{binary_quantifier} does not seem to be of type Aggregative'
+        assert isinstance(binary_quantifier, BaseQuantifier), f"{binary_quantifier} does not seem to be a Quantifier"
+        assert isinstance(binary_quantifier, AggregativeQuantifier), (
+            f"{binary_quantifier} does not seem to be of type Aggregative"
+        )
         self.binary_quantifier = binary_quantifier
         self.n_jobs = qp._get_njobs(n_jobs)
         self.parallel_backend = parallel_backend
@@ -1526,10 +1589,10 @@ class AggregativeMedianEstimator(BinaryQuantifier):
                 models_preds = qp.util.parallel(
                     self._delayed_fit_classifier,
                     ((params, X, y) for params in cls_configs),
-                    seed=qp.environ.get('_R_SEED', None),
+                    seed=qp.environ.get("_R_SEED", None),
                     n_jobs=self.n_jobs,
                     asarray=False,
-                    backend='threading'
+                    backend="threading",
                 )
             else:
                 model = self.base_quantifier
@@ -1540,18 +1603,18 @@ class AggregativeMedianEstimator(BinaryQuantifier):
             self.models = qp.util.parallel(
                 self._delayed_fit_aggregation,
                 itertools.product(models_preds, q_configs),
-                seed=qp.environ.get('_R_SEED', None),
+                seed=qp.environ.get("_R_SEED", None),
                 n_jobs=self.n_jobs,
-                backend='threading'
+                backend="threading",
             )
         else:
             configs = qp.model_selection.expand_grid(self.param_grid)
             self.models = qp.util.parallel(
                 self._delayed_fit,
                 ((params, X, y) for params in configs),
-                seed=qp.environ.get('_R_SEED', None),
+                seed=qp.environ.get("_R_SEED", None),
                 n_jobs=self.n_jobs,
-                backend='threading'
+                backend="threading",
             )
         return self
 
@@ -1563,9 +1626,9 @@ class AggregativeMedianEstimator(BinaryQuantifier):
         prev_preds = qp.util.parallel(
             self._delayed_predict,
             ((model, instances) for model in self.models),
-            seed=qp.environ.get('_R_SEED', None),
+            seed=qp.environ.get("_R_SEED", None),
             n_jobs=self.n_jobs,
-            backend='threading'
+            backend="threading",
         )
         return np.median(prev_preds, axis=0)
 
