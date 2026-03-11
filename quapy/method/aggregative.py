@@ -430,7 +430,7 @@ class PCC(AggregativeSoftQuantifier):
         """
         pass
 
-    def aggregate(self, classif_posteriors):
+    def aggregate(self, classif_posteriors: np.ndarray):
         return F.prevalence_from_probabilities(classif_posteriors, binarize=False)
 
 
@@ -668,7 +668,7 @@ class PACC(AggregativeSoftQuantifier):
         self.pcc = PCC(self.classifier, fit_classifier=False)
         self.Pte_cond_estim_ = PACC.getPteCondEstim(self.classifier.classes_, true_labels, posteriors)
 
-    def aggregate(self, classif_posteriors):
+    def aggregate(self, classif_posteriors: np.ndarray):
         prevs_estim = self.pcc.aggregate(classif_posteriors)
 
         estimate = F.solve_adjustment(

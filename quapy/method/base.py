@@ -11,7 +11,7 @@ import numpy as np
 
 # Base Quantifier abstract class
 # ------------------------------------
-class BaseQuantifier(BaseEstimator):
+class BaseQuantifier(BaseEstimator, metaclass=ABCMeta):
     """
     Abstract Quantifier. A quantifier is defined as an object of a class that implements the method :meth:`fit` on
     a pair X, y, the method :meth:`predict`, and the :meth:`set_params` and
@@ -57,8 +57,10 @@ class BinaryQuantifier(BaseQuantifier):
 
     def _check_binary(self, y, quantifier_name):
         n_classes = len(set(y))
-        assert n_classes==2, f'{quantifier_name} works only on problems of binary classification. ' \
-                            f'Use the class OneVsAll to enable {quantifier_name} work on single-label data.'
+        assert n_classes == 2, (
+            f"{quantifier_name} works only on problems of binary classification. "
+            f"Use the class OneVsAll to enable {quantifier_name} work on single-label data."
+        )
 
 
 class OneVsAll:
@@ -66,8 +68,7 @@ class OneVsAll:
 
 
 def newOneVsAll(binary_quantifier: BaseQuantifier, n_jobs=None):
-    assert isinstance(binary_quantifier, BaseQuantifier), \
-        f'{binary_quantifier} does not seem to be a Quantifier'
+    assert isinstance(binary_quantifier, BaseQuantifier), f"{binary_quantifier} does not seem to be a Quantifier"
     if isinstance(binary_quantifier, qp.method.aggregative.AggregativeQuantifier):
         return qp.method.aggregative.OneVsAllAggregative(binary_quantifier, n_jobs)
     else:
@@ -81,17 +82,18 @@ class OneVsAllGeneric(OneVsAll, BaseQuantifier):
     """
 
     def __init__(self, binary_quantifier: BaseQuantifier, n_jobs=None):
-        assert isinstance(binary_quantifier, BaseQuantifier), \
-            f'{binary_quantifier} does not seem to be a Quantifier'
+        assert isinstance(binary_quantifier, BaseQuantifier), f"{binary_quantifier} does not seem to be a Quantifier"
         if isinstance(binary_quantifier, qp.method.aggregative.AggregativeQuantifier):
-            print('[warning] the quantifier seems to be an instance of qp.method.aggregative.AggregativeQuantifier; '
-                  f'you might prefer instantiating {qp.method.aggregative.OneVsAllAggregative.__name__}')
+            print(
+                "[warning] the quantifier seems to be an instance of qp.method.aggregative.AggregativeQuantifier; "
+                f"you might prefer instantiating {qp.method.aggregative.OneVsAllAggregative.__name__}"
+            )
         self.binary_quantifier = binary_quantifier
         self.n_jobs = qp._get_njobs(n_jobs)
 
     def fit(self, X, y):
         self.classes = sorted(np.unique(y))
-        assert len(self.classes)!=2, f'{self.__class__.__name__} expect non-binary data'
+        assert len(self.classes) != 2, f"{self.__class__.__name__} expect non-binary data"
 
         self.dict_binary_quantifiers = {c: deepcopy(self.binary_quantifier) for c in self.classes}
         self._parallel(self._delayed_binary_fit, X, y)
@@ -99,9 +101,7 @@ class OneVsAllGeneric(OneVsAll, BaseQuantifier):
 
     def _parallel(self, func, *args, **kwargs):
         return np.asarray(
-            Parallel(n_jobs=self.n_jobs, backend='threading')(
-                delayed(func)(c, *args, **kwargs) for c in self.classes
-            )
+            Parallel(n_jobs=self.n_jobs, backend="threading")(delayed(func)(c, *args, **kwargs) for c in self.classes)
         )
 
     def predict(self, X):

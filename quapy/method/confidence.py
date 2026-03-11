@@ -561,15 +561,17 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
         return np.asarray(samples.mean(axis=0), dtype=float)
 
     def quantify_conf(self, instances, confidence_level=None) -> tuple[np.ndarray, ConfidenceRegionABC]:
+        if confidence_level is None:
+            confidence_level = self.confidence_level
         classif_predictions = self.classify(instances)
         point_estimate = self.aggregate(classif_predictions)
         samples = self.get_prevalence_samples()  # available after calling "aggregate" function
-        region = WithConfidenceABC.construct_region(samples, confidence_level=self.confidence_level, method=self.region)
+        region = WithConfidenceABC.construct_region(samples, confidence_level=confidence_level, method=self.region)
         return point_estimate, region
 
 
 class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceABC, metaclass=ABCMeta):
-    SUPPORT_STRATEGIES = {"clip", "truncate", "reject_small_denominator", "regularize_denominator"}
+    SUPPORT_STRATEGIES = {"clip", "reject_small_denominator", "regularize_denominator"}
     SUMMARIES = {"mean", "mode", "plug_in"}
 
     def __init__(
@@ -580,12 +582,13 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         beta_prior_alpha: float = 1.0,
         beta_prior_beta: float = 1.0,
         denominator_epsilon: float = 1e-6,
-        support_strategy: Literal["clip", "truncate", "reject_small_denominator", "regularize_denominator"] = "clip",
+        support_strategy: Literal["clip", "reject_small_denominator", "regularize_denominator"] = "clip",
         summary: Literal["mean", "mode"] = "mean",
         num_posterior_samples: int = 20_000,
         posterior_seed: int = 0,
         sampling_backend: Literal["auto", "numpy", "jax"] = "auto",
         q_grid_size: int = 1001,
+        confidence_level: float = 0.95,
         region: Literal["intervals", "ellipse", "ellipse-clr"] = "intervals",
     ):
         """
@@ -597,12 +600,13 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         :param beta_prior_alpha: float, The alpha parameter for the beta prior. Defaults to 1.0.
         :param beta_prior_beta: float, The beta parameter for the beta prior. Defaults to 1.0.
         :param denominator_epsilon: float, The epsilon value for the denominator. Defaults to 1e-6.
-        :param support_strategy: Literal["clip", "truncate", "reject_small_denominator", "regularize_denominator"], The support strategy used for sampling from the prevalence distribution. Defaults to "clip".
+        :param support_strategy: Literal["clip", "reject_small_denominator", "regularize_denominator"], The support strategy used for sampling from the prevalence distribution. Defaults to "clip".
         :param summary: Literal["mean", "mode"], How samples from the prevalence distribution should be summarized. Defaults to "mean".
         :param num_posterior_samples: int, The number of posterior samples. Defaults to 20_000.
         :param posterior_seed: int, The seed for the posterior sampling. Defaults to 0.
         :param sampling_backend: Literal["auto", "numpy", "jax"], The sampling backend. Defaults to "auto".
         :param q_grid_size: int, The size of the q grid used if summary = "mode". Defaults to 1001.
+        :param confidence_level: float, The confidence level for the confidence region. Defaults to 0.95.
         :param region: Literal["intervals", "ellipse", "ellipse-clr"], The method for constructing
             confidence regions. Set to `intervals` for constructing confidence intervals (default), or to
             `ellipse` for constructing an ellipse in the probability simplex, or to `ellipse-clr` for
@@ -619,6 +623,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         self.sampling_backend = sampling_backend
         self.q_grid_size = int(q_grid_size)
         self._beta_params: dict | None = None
+        self.confidence_level = confidence_level
         self.region = region
 
     def _check_init_parameters(self):
@@ -694,8 +699,6 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         valid = finite & valid_den & in_support
         if self.support_strategy == "reject_small_denominator":
             return q, valid
-        if self.support_strategy == "truncate":
-            return q, valid
 
         raise RuntimeError(f"unexpected support strategy {self.support_strategy}")
 
@@ -749,6 +752,8 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
     def aggregate_conf(
         self, classif_predictions: np.ndarray, confidence_level: float | None = None
     ) -> tuple[np.ndarray, ConfidenceRegionABC]:
+        if confidence_level is None:
+            confidence_level = self.confidence_level
         q_samples = self.sample_from_posterior(classif_predictions)
         q = self.summarize_posterior_samples(q_samples)
         q_samples = F.as_binary_prevalence(q_samples)
@@ -756,7 +761,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         region = WithConfidenceABC.construct_region(q_samples, confidence_level=confidence_level, method=self.region)
         return q, region
 
-    def quantify_conf(self, instances, confidence_level=None) -> tuple[np.ndarray, ConfidenceRegionABC]:
+    def quantify_conf(self, instances, confidence_level: float | None = None) -> tuple[np.ndarray, ConfidenceRegionABC]:
         classif_predictions = self.classify(instances)
         return self.aggregate_conf(classif_predictions, confidence_level=confidence_level)
 
