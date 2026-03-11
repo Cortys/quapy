@@ -1,5 +1,6 @@
 import warnings
 from sklearn.exceptions import ConvergenceWarning
+
 warnings.simplefilter("ignore", ConvergenceWarning)
 
 from . import confidence
@@ -29,6 +30,8 @@ AGGREGATIVE_METHODS = {
     aggregative.KDEyHD,
     # aggregative.OneVsAllAggregative,
     confidence.BayesianCC,
+    confidence.PushdownACC,
+    confidence.PushdownPACC,
 }
 
 BINARY_METHODS = {
@@ -40,6 +43,8 @@ BINARY_METHODS = {
     aggregative.MAX,
     aggregative.MS,
     aggregative.MS2,
+    confidence.PushdownACC,
+    confidence.PushdownPACC,
 }
 
 MULTICLASS_METHODS = {
@@ -51,22 +56,17 @@ MULTICLASS_METHODS = {
     aggregative.KDEyML,
     aggregative.KDEyCS,
     aggregative.KDEyHD,
-    confidence.BayesianCC
+    confidence.BayesianCC,
 }
 
 NON_AGGREGATIVE_METHODS = {
     non_aggregative.MaximumLikelihoodPrevalenceEstimation,
-    non_aggregative.DMx
+    non_aggregative.DMx,
 }
 
 META_METHODS = {
     meta.Ensemble,
-    meta.QuaNet
+    meta.QuaNet,
 }
 
 QUANTIFICATION_METHODS = AGGREGATIVE_METHODS | NON_AGGREGATIVE_METHODS | META_METHODS
-
-
-
-
-

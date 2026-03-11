@@ -5,20 +5,30 @@ from sklearn.metrics import confusion_matrix
 import quapy as qp
 import quapy.functional as F
 from quapy.method import _bayesian
-from quapy.method.aggregative import AggregativeCrispQuantifier
+from quapy.method.aggregative import AggregativeCrispQuantifier, AggregativeSoftQuantifier
 from quapy.data import LabelledCollection
 from quapy.method.aggregative import AggregativeQuantifier
+from quapy.method.base import BinaryQuantifier
 from scipy.stats import chi2
 from sklearn.utils import resample
 from abc import ABC, abstractmethod
-from scipy.special import softmax, factorial
+from scipy.special import softmax, factorial, betaln, logsumexp
 import copy
 from functools import lru_cache
+
+try:
+    import jax.random as jrandom
+
+    JAX_AVAILABLE = True
+except Exception:
+    jrandom = None
+    JAX_AVAILABLE = False
 
 """
 This module provides implementation of different types of confidence regions, and the implementation of Bootstrap
 for AggregativeQuantifiers.
 """
+
 
 class ConfidenceRegionABC(ABC):
     """
@@ -77,7 +87,7 @@ class ConfidenceRegionABC(ABC):
         """
         with qp.util.temp_seed(0):
             uniform_simplex = F.uniform_simplex_sampling(n_classes=self.ndim(), size=n_trials)
-        proportion = np.clip(self.coverage(uniform_simplex), 0., 1.)
+        proportion = np.clip(self.coverage(uniform_simplex), 0.0, 1.0)
         return proportion
 
 
@@ -85,7 +95,8 @@ class WithConfidenceABC(ABC):
     """
     Abstract class for confidence regions.
     """
-    METHODS = ['intervals', 'ellipse', 'ellipse-clr']
+
+    METHODS = ["intervals", "ellipse", "ellipse-clr"]
 
     @abstractmethod
     def quantify_conf(self, instances, confidence_level=None) -> (np.ndarray, ConfidenceRegionABC):
@@ -101,7 +112,7 @@ class WithConfidenceABC(ABC):
         ...
 
     @classmethod
-    def construct_region(cls, prev_estims, confidence_level=0.95, method='intervals'):
+    def construct_region(cls, prev_estims, confidence_level=0.95, method="intervals"):
         """
         Construct a confidence region given many prevalence estimations.
 
@@ -113,17 +124,18 @@ class WithConfidenceABC(ABC):
             in the Centered-Log Ratio (CLR) unconstrained space.
         """
         region = None
-        if method == 'intervals':
+        if method == "intervals":
             region = ConfidenceIntervals(prev_estims, confidence_level=confidence_level)
-        elif method == 'ellipse':
+        elif method == "ellipse":
             region = ConfidenceEllipseSimplex(prev_estims, confidence_level=confidence_level)
-        elif method == 'ellipse-clr':
+        elif method == "ellipse-clr":
             region = ConfidenceEllipseCLR(prev_estims, confidence_level=confidence_level)
 
         if region is None:
-            raise NotImplementedError(f'unknown method {method}')
+            raise NotImplementedError(f"unknown method {method}")
 
         return region
+
 
 def simplex_volume(n):
     """
@@ -153,7 +165,7 @@ def within_ellipse_prop(values, mean, prec_matrix, chi2_critical):
         If `values` is only one value, then either 0. (not contained) or 1. (contained) is returned.
     """
     if prec_matrix is None:
-        return 0.
+        return 0.0
 
     diff = values - mean  # Mahalanobis distance
 
@@ -161,7 +173,7 @@ def within_ellipse_prop(values, mean, prec_matrix, chi2_critical):
     if d_M_squared.ndim == 2:
         d_M_squared = np.diag(d_M_squared)
 
-    within_elipse = (d_M_squared <= chi2_critical)
+    within_elipse = d_M_squared <= chi2_critical
 
     if isinstance(within_elipse, np.ndarray):
         within_elipse = np.mean(within_elipse)
@@ -179,7 +191,7 @@ class ConfidenceEllipseSimplex(ConfidenceRegionABC):
 
     def __init__(self, X, confidence_level=0.95):
 
-        assert 0. < confidence_level < 1., f'{confidence_level=} must be in range(0,1)'
+        assert 0.0 < confidence_level < 1.0, f"{confidence_level=} must be in range(0,1)"
 
         X = np.asarray(X)
 
@@ -263,15 +275,16 @@ class ConfidenceIntervals(ConfidenceRegionABC):
     :param X: np.ndarray of shape (n_bootstrap_samples, n_classes)
     :param confidence_level: float, the confidence level (default 0.95)
     """
+
     def __init__(self, X, confidence_level=0.95):
-        assert 0 < confidence_level < 1, f'{confidence_level=} must be in range(0,1)'
+        assert 0 < confidence_level < 1, f"{confidence_level=} must be in range(0,1)"
 
         X = np.asarray(X)
 
         self.means_ = X.mean(axis=0)
-        alpha = 1-confidence_level
-        low_perc = (alpha/2.)*100
-        high_perc = (1-alpha/2.)*100
+        alpha = 1 - confidence_level
+        low_perc = (alpha / 2.0) * 100
+        high_perc = (1 - alpha / 2.0) * 100
         self.I_low, self.I_high = np.percentile(X, q=[low_perc, high_perc], axis=0)
 
     def point_estimate(self):
@@ -302,6 +315,7 @@ class CLRtransformation:
     """
     Centered log-ratio, from component analysis
     """
+
     def __call__(self, X, epsilon=1e-6):
         """
         Applies the CLR function to X thus mapping the instances, which are contained in `\\mathcal{R}^{n}` but
@@ -351,22 +365,22 @@ class AggregativeBootstrap(WithConfidenceABC, AggregativeQuantifier):
     :param random_state: int for replicating samples, None (default) for non-replicable samples
     """
 
-    def __init__(self,
-                 quantifier: AggregativeQuantifier,
-                 n_train_samples=1,
-                 n_test_samples=500,
-                 confidence_level=0.95,
-                 region='intervals',
-                 random_state=None):
+    def __init__(
+        self,
+        quantifier: AggregativeQuantifier,
+        n_train_samples=1,
+        n_test_samples=500,
+        confidence_level=0.95,
+        region="intervals",
+        random_state=None,
+    ):
 
-        assert isinstance(quantifier, AggregativeQuantifier), \
-            f'base quantifier does not seem to be an instance of {AggregativeQuantifier.__name__}'
-        assert n_train_samples >= 1, \
-            f'{n_train_samples=} must be >= 1'
-        assert n_test_samples >= 1, \
-            f'{n_test_samples=} must be >= 1'
-        assert n_test_samples>1 or n_train_samples>1, \
-            f'either {n_test_samples=} or {n_train_samples=} must be >1'
+        assert isinstance(quantifier, AggregativeQuantifier), (
+            f"base quantifier does not seem to be an instance of {AggregativeQuantifier.__name__}"
+        )
+        assert n_train_samples >= 1, f"{n_train_samples=} must be >= 1"
+        assert n_test_samples >= 1, f"{n_test_samples=} must be >= 1"
+        assert n_test_samples > 1 or n_train_samples > 1, f"either {n_test_samples=} or {n_train_samples=} must be >1"
 
         self.quantifier = quantifier
         self.n_train_samples = n_train_samples
@@ -378,7 +392,7 @@ class AggregativeBootstrap(WithConfidenceABC, AggregativeQuantifier):
     def aggregation_fit(self, classif_predictions, labels):
         data = LabelledCollection(classif_predictions, labels, classes=self.classes_)
         self.quantifiers = []
-        if self.n_train_samples==1:
+        if self.n_train_samples == 1:
             self.quantifier.aggregation_fit(classif_predictions, labels)
             self.quantifiers.append(self.quantifier)
         else:
@@ -465,24 +479,26 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
         `ellipse` for constructing an ellipse in the probability simplex, or to `ellipse-clr` for
         constructing an ellipse in the Centered-Log Ratio (CLR) unconstrained space.
     """
-    def __init__(self,
-                 classifier: BaseEstimator=None,
-                 fit_classifier=True,
-                 val_split: int = 5,
-                 num_warmup: int = 500,
-                 num_samples: int = 1_000,
-                 mcmc_seed: int = 0,
-                 confidence_level: float = 0.95,
-                 region: str = 'intervals'):
+
+    def __init__(
+        self,
+        classifier: BaseEstimator,
+        fit_classifier=True,
+        val_split: int = 5,
+        num_warmup: int = 500,
+        num_samples: int = 1_000,
+        mcmc_seed: int = 0,
+        confidence_level: float = 0.95,
+        region: str = "intervals",
+    ):
 
         if num_warmup <= 0:
-            raise ValueError(f'parameter {num_warmup=} must be a positive integer')
+            raise ValueError(f"parameter {num_warmup=} must be a positive integer")
         if num_samples <= 0:
-            raise ValueError(f'parameter {num_samples=} must be a positive integer')
+            raise ValueError(f"parameter {num_samples=} must be a positive integer")
 
         if _bayesian.DEPENDENCIES_INSTALLED is False:
-            raise ImportError("Auxiliary dependencies are required. "
-                              "Run `$ pip install quapy[bayes]` to install them.")
+            raise ImportError("Auxiliary dependencies are required. Run `$ pip install quapy[bayes]` to install them.")
 
         super().__init__(classifier, fit_classifier, val_split)
         self.num_warmup = num_warmup
@@ -511,7 +527,7 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
         self._n_and_c_labeled = confusion_matrix(
             y_true=true_labels,
             y_pred=pred_labels,
-            labels=self.classifier.classes_
+            labels=self.classifier.classes_,
         ).astype(float)
 
     def sample_from_posterior(self, classif_predictions):
@@ -549,3 +565,298 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
         samples = self.get_prevalence_samples()  # available after calling "aggregate" function
         region = WithConfidenceABC.construct_region(samples, confidence_level=self.confidence_level, method=self.region)
         return point_estimate, region
+
+
+class _PushdownACCBase(AggregativeCrispQuantifier, BinaryQuantifier):
+    SUPPORT_STRATEGIES = {"clip", "truncate", "reject_small_denominator", "regularize_denominator"}
+
+    def __init__(
+        self,
+        classifier: BaseEstimator,
+        fit_classifier=True,
+        val_split: int | float | tuple = 5,
+        beta_prior_alpha: float = 1.0,
+        beta_prior_beta: float = 1.0,
+        denominator_epsilon: float = 1e-6,
+        support_strategy: str = "clip",
+    ):
+        super().__init__(classifier, fit_classifier, val_split)
+        self.beta_prior_alpha = float(beta_prior_alpha)
+        self.beta_prior_beta = float(beta_prior_beta)
+        self.denominator_epsilon = float(denominator_epsilon)
+        self.support_strategy = support_strategy
+        self._beta_params = None
+        self._confusion_counts = None
+        self.last_diagnostics_ = {}
+
+    def _check_init_parameters(self):
+        if self.beta_prior_alpha <= 0 or self.beta_prior_beta <= 0:
+            raise ValueError("beta priors must be > 0")
+        if self.denominator_epsilon <= 0:
+            raise ValueError("denominator_epsilon must be > 0")
+        if self.support_strategy not in self.SUPPORT_STRATEGIES:
+            raise ValueError(
+                f"unknown support_strategy={self.support_strategy!r}; valid={sorted(self.SUPPORT_STRATEGIES)}"
+            )
+
+    def fit(self, X, y):
+        self._check_binary(y, self.__class__.__name__)
+        return super().fit(X, y)
+
+    def aggregation_fit(self, classif_predictions, labels):
+        if classif_predictions is None or labels is None:
+            raise ValueError(
+                f"{self.__class__.__name__} requires validation predictions. "
+                "Set val_split to int/float/tuple, or pass validation data explicitly."
+            )
+
+        labels = np.asarray(labels)
+        preds = np.asarray(classif_predictions)
+        pos = self.classifier.classes_[1]
+
+        tp = float(np.sum((labels == pos) & (preds == pos)))
+        fn = float(np.sum((labels == pos) & (preds != pos)))
+        fp = float(np.sum((labels != pos) & (preds == pos)))
+        tn = float(np.sum((labels != pos) & (preds != pos)))
+
+        self._confusion_counts = {"tp": tp, "fn": fn, "fp": fp, "tn": tn}
+        self._beta_params = {
+            "tpr_alpha": tp + self.beta_prior_alpha,
+            "tpr_beta": fn + self.beta_prior_beta,
+            "fpr_alpha": fp + self.beta_prior_alpha,
+            "fpr_beta": tn + self.beta_prior_beta,
+        }
+        return self
+
+    def _predicted_positive_prevalence(self, classif_predictions):
+        preds = np.asarray(classif_predictions)
+        pos = self.classifier.classes_[1]
+        return float(np.mean(preds == pos))
+
+    def _transform_q(self, q_hat_c, p_plus, p_minus):
+        p_plus = np.asarray(p_plus, dtype=float)
+        p_minus = np.asarray(p_minus, dtype=float)
+        den = p_plus - p_minus
+        eps = self.denominator_epsilon
+
+        finite = np.isfinite(p_plus) & np.isfinite(p_minus)
+        valid_den = np.abs(den) >= eps
+
+        if self.support_strategy == "regularize_denominator":
+            den = np.where(valid_den, den, np.sign(den) * eps)
+            den = np.where(np.abs(den) > 0, den, eps)
+            q = (q_hat_c - p_minus) / den
+            return np.clip(q, 0.0, 1.0), finite
+
+        q = np.empty_like(den, dtype=float)
+        q.fill(np.nan)
+        safe_den = np.where(valid_den, den, np.nan)
+        q = (q_hat_c - p_minus) / safe_den
+
+        if self.support_strategy == "clip":
+            q = np.clip(np.nan_to_num(q, nan=0.5, posinf=1.0, neginf=0.0), 0.0, 1.0)
+            return q, finite
+
+        in_support = (q >= 0.0) & (q <= 1.0)
+        valid = finite & valid_den & in_support
+        if self.support_strategy == "reject_small_denominator":
+            return q, valid
+        if self.support_strategy == "truncate":
+            return q, valid
+
+        raise RuntimeError(f"unexpected support strategy {self.support_strategy}")
+
+
+def _resolve_q_grid_size(q_grid_size, classif_predictions, class_name):
+    if q_grid_size is None:
+        q_grid_size = int(np.asarray(classif_predictions).shape[0]) + 1
+
+    q_grid_size = int(q_grid_size)
+    if q_grid_size <= 1:
+        raise ValueError(
+            f"{class_name} requires q_grid_size > 1; got {q_grid_size}. "
+            "When q_grid_size=None, the unlabeled sample must contain at least 1 instance."
+        )
+    return q_grid_size
+
+
+class PushdownACC(_PushdownACCBase):
+    """
+    Pushdown-ACC estimates prevalence by propagating posterior uncertainty in TPR/FPR
+    under independent Beta posteriors induced by validation confusion counts.
+
+    The method supports summary modes:
+      - mean: Monte Carlo posterior mean of prevalence (default)
+      - mode: histogram mode over Monte Carlo samples
+      - plug_in: deterministic transform of posterior means
+    """
+
+    SUMMARIES = {"mean", "mode", "plug_in"}
+
+    def __init__(
+        self,
+        classifier: BaseEstimator,
+        fit_classifier=True,
+        val_split: int | float | tuple = 5,
+        beta_prior_alpha: float = 1.0,
+        beta_prior_beta: float = 1.0,
+        denominator_epsilon: float = 1e-6,
+        support_strategy: str = "clip",
+        summary: str = "mean",
+        num_posterior_samples: int = 20_000,
+        posterior_seed: int = 0,
+        sampling_backend: str = "auto",
+        q_grid_size: int = 1001,
+    ):
+        super().__init__(
+            classifier=classifier,
+            fit_classifier=fit_classifier,
+            val_split=val_split,
+            beta_prior_alpha=beta_prior_alpha,
+            beta_prior_beta=beta_prior_beta,
+            denominator_epsilon=denominator_epsilon,
+            support_strategy=support_strategy,
+        )
+        self.summary = summary
+        self.num_posterior_samples = int(num_posterior_samples)
+        self.posterior_seed = int(posterior_seed)
+        self.sampling_backend = sampling_backend
+        self.q_grid_size = int(q_grid_size)
+        self.posterior_q_samples_ = None
+
+    def _check_init_parameters(self):
+        super()._check_init_parameters()
+        if self.summary not in self.SUMMARIES:
+            raise ValueError(f"unknown summary={self.summary!r}; valid={sorted(self.SUMMARIES)}")
+        if self.num_posterior_samples <= 0:
+            raise ValueError("num_posterior_samples must be > 0")
+        if self.q_grid_size <= 2:
+            raise ValueError("q_grid_size must be > 2")
+        if self.sampling_backend not in {"auto", "numpy", "jax"}:
+            raise ValueError("sampling_backend must be one of {'auto', 'numpy', 'jax'}")
+
+    def _sample_beta_pair(self):
+        params = self._beta_params
+        a_tpr = params["tpr_alpha"]
+        b_tpr = params["tpr_beta"]
+        a_fpr = params["fpr_alpha"]
+        b_fpr = params["fpr_beta"]
+        n = self.num_posterior_samples
+
+        use_jax = self.sampling_backend == "jax" or (self.sampling_backend == "auto" and JAX_AVAILABLE)
+        if use_jax and JAX_AVAILABLE:
+            key = jrandom.PRNGKey(self.posterior_seed)
+            key_tpr, key_fpr = jrandom.split(key, 2)
+            p_plus = np.asarray(jrandom.beta(key_tpr, a_tpr, b_tpr, shape=(n,)), dtype=float)
+            p_minus = np.asarray(jrandom.beta(key_fpr, a_fpr, b_fpr, shape=(n,)), dtype=float)
+            backend = "jax"
+        else:
+            rng = np.random.default_rng(self.posterior_seed)
+            p_plus = rng.beta(a_tpr, b_tpr, size=n)
+            p_minus = rng.beta(a_fpr, b_fpr, size=n)
+            backend = "numpy"
+
+        return p_plus, p_minus, backend
+
+    def _plug_in_estimate(self, q_hat_c):
+        params = self._beta_params
+        tpr_mean = params["tpr_alpha"] / (params["tpr_alpha"] + params["tpr_beta"])
+        fpr_mean = params["fpr_alpha"] / (params["fpr_alpha"] + params["fpr_beta"])
+        q_arr, valid = self._transform_q(q_hat_c, np.asarray([tpr_mean]), np.asarray([fpr_mean]))
+        q = float(q_arr[0])
+        if not np.isfinite(q):
+            q = float(np.clip(q_hat_c, 0.0, 1.0))
+        self.last_diagnostics_ = {
+            "summary": "plug_in",
+            "valid_mass": float(np.mean(valid)),
+            "effective_samples": 1,
+        }
+        self.posterior_q_samples_ = None
+        return q
+
+    def aggregate(self, classif_predictions):
+        q_hat_c = self._predicted_positive_prevalence(classif_predictions)
+
+        if self.summary == "plug_in":
+            q = self._plug_in_estimate(q_hat_c)
+            return np.asarray([1.0 - q, q], dtype=float)
+
+        p_plus, p_minus, backend = self._sample_beta_pair()
+        q_samples, valid = self._transform_q(q_hat_c, p_plus, p_minus)
+        valid_ratio = float(np.mean(valid))
+        valid_q = q_samples[valid]
+
+        if valid_q.size == 0:
+            q = self._plug_in_estimate(q_hat_c)
+            self.last_diagnostics_.update({"sampling_backend": backend, "fallback": "plug_in"})
+            return np.asarray([1.0 - q, q], dtype=float)
+
+        if self.summary == "mean":
+            q = float(np.mean(valid_q))
+        elif self.summary == "mode":
+            bins = np.linspace(0.0, 1.0, self.q_grid_size)
+            hist, edges = np.histogram(valid_q, bins=bins)
+            idx = int(np.argmax(hist))
+            q = float((edges[idx] + edges[idx + 1]) / 2.0)
+        else:
+            raise RuntimeError(f"unexpected summary {self.summary}")
+
+        q = float(np.clip(q, 0.0, 1.0))
+        self.posterior_q_samples_ = valid_q
+        self.last_diagnostics_ = {
+            "summary": self.summary,
+            "sampling_backend": backend,
+            "valid_mass": valid_ratio,
+            "effective_samples": int(valid_q.size),
+        }
+        return np.asarray([1.0 - q, q], dtype=float)
+
+
+class PushdownPACC(PushdownACC, AggregativeSoftQuantifier):
+    """
+    Pushdown-PACC variant that uses probabilistic pseudo-counts from classifier confidences.
+
+    Differences from PushdownACC:
+      - posterior parameters are estimated from soft confusion pseudo-counts
+      - unadjusted prevalence estimate uses PCC (mean posterior for positive class)
+    """
+
+    def _classifier_method(self):
+        return "predict_proba"
+
+    def aggregation_fit(self, classif_predictions, labels):
+        if classif_predictions is None or labels is None:
+            raise ValueError(
+                f"{self.__class__.__name__} requires validation predictions. "
+                "Set val_split to int/float/tuple, or pass validation data explicitly."
+            )
+
+        labels = np.asarray(labels)
+        posteriors = np.asarray(classif_predictions, dtype=float)
+        if posteriors.ndim != 2 or posteriors.shape[1] < 2:
+            raise ValueError(f"{self.__class__.__name__} expects predict_proba outputs with shape (n,2)")
+
+        pos = self.classifier.classes_[1]
+        pos_mask = labels == pos
+        neg_mask = ~pos_mask
+        pos_probs = np.clip(posteriors[:, 1], 0.0, 1.0)
+
+        tp = float(np.sum(pos_probs[pos_mask]))
+        fn = float(np.sum(1.0 - pos_probs[pos_mask]))
+        fp = float(np.sum(pos_probs[neg_mask]))
+        tn = float(np.sum(1.0 - pos_probs[neg_mask]))
+
+        self._confusion_counts = {"tp": tp, "fn": fn, "fp": fp, "tn": tn}
+        self._beta_params = {
+            "tpr_alpha": tp + self.beta_prior_alpha,
+            "tpr_beta": fn + self.beta_prior_beta,
+            "fpr_alpha": fp + self.beta_prior_alpha,
+            "fpr_beta": tn + self.beta_prior_beta,
+        }
+        return self
+
+    def _predicted_positive_prevalence(self, classif_predictions):
+        posteriors = np.asarray(classif_predictions, dtype=float)
+        if posteriors.ndim != 2 or posteriors.shape[1] < 2:
+            raise ValueError(f"{self.__class__.__name__} expects predict_proba outputs with shape (n,2)")
+        return float(np.mean(np.clip(posteriors[:, 1], 0.0, 1.0)))

@@ -486,7 +486,7 @@ def fetch_UCIBinaryLabelledCollection(dataset_name, data_home=None, standardize=
         # fall back to direct download when needed
         if group == "german":
             with download_tmp_file("statlog/german", "german.data-numeric") as tmp:
-                df = pd.read_csv(tmp, header=None, delim_whitespace=True)
+                df = pd.read_csv(tmp, header=None, sep="\s+")
             X, y = df.iloc[:, 0:24].astype(float).values, df[24].astype(int).values
         elif group == "ctg":
             with download_tmp_file("00193", "CTG.xls") as tmp:
@@ -758,7 +758,7 @@ def fetch_UCIMulticlassLabelledCollection(dataset_name, data_home=None, min_clas
         # restrict classes to only those with at least min_ipc instances
         classes = classes[data.counts() >= min_ipc]
         # filter X and y keeping only datapoints belonging to valid classes
-        filter_idx = np.in1d(data.y, classes)
+        filter_idx = np.isin(data.y, classes)
         X, y = data.X[filter_idx], data.y[filter_idx]
         # map classes to range(len(classes))
         y = np.searchsorted(classes, y)
