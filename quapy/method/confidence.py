@@ -131,6 +131,12 @@ class WithConfidenceABC(ABC):
             region = ConfidenceEllipseSimplex(prev_estims, confidence_level=confidence_level)
         elif method == "ellipse-clr":
             region = ConfidenceEllipseCLR(prev_estims, confidence_level=confidence_level)
+        elif method == "hpd":
+            if _bayesian.DEPENDENCIES_INSTALLED is False:
+                raise ImportError(
+                    "Auxiliary dependencies are required. Run `$ pip install quapy[bayes]` to install them."
+                )
+            region = HPDRegion1D(prev_estims, confidence_level=confidence_level)
 
         if region is None:
             raise NotImplementedError(f"unknown method {method}")
@@ -305,6 +311,65 @@ class ConfidenceIntervals(ConfidenceRegionABC):
         :param true_value: a np.ndarray of shape (n_classes,) or shape (n_values, n_classes,)
         :return: float in [0,1]
         """
+        within_intervals = np.logical_and(self.I_low <= true_value, true_value <= self.I_high)
+        within_all_intervals = np.all(within_intervals, axis=-1, keepdims=True)
+        proportion = within_all_intervals.mean()
+
+        return proportion
+
+
+class HPDRegion1D(ConfidenceRegionABC):
+    """
+    Instantiates a Highest Posterior Density (HPD) region, based on posterior samples.
+
+    :param X: np.ndarray of shape (n_samples, n_classes), the posterior samples
+    :param confidence_level: float, the confidence level for the region (default 0.95)
+    """
+
+    def __init__(self, X, confidence_level=0.95):
+        assert 0 < confidence_level < 1, f"{confidence_level=} must be in range(0,1)"
+        self.X = np.asarray(X)
+        assert self.X.ndim == 2 and self.X.shape[1] == 2, (
+            f"HPDRegion1D only supports 1D (binary) samples, but got array with shape {X.shape}."
+        )
+        self.confidence_level = confidence_level
+        sorted_X = np.sort(self.X[:, 1])
+        m = max(1, int(np.ceil(self.confidence_level * len(sorted_X))))
+        if m >= len(self.X):
+            I_low = 0.0
+            I_high = 1.0
+        else:
+            mids = np.concatenate([
+                np.array([0.0]),
+                0.5 * (sorted_X[:-1] + sorted_X[1:]),
+                np.array([1.0]),
+            ])
+            widths = mids[m:] - mids[:-m]
+            min_idx = np.argmin(widths)
+            I_low = mids[min_idx]
+            I_high = mids[min_idx + m]
+
+        self.I_low = np.array([1 - I_high, I_low])
+        self.I_high = np.array([1 - I_low, I_high])
+
+    def point_estimate(self):
+        """
+        Returns the point estimate, the class-wise average of the posterior samples
+
+        :return: np.ndarray of shape (n_classes,)
+        """
+        return self.X.mean(axis=0)
+
+    def coverage(self, true_value):
+        """
+        Checks whether a value, or a sets of values, are contained in the confidence region. The method computes the
+        fraction of these that are contained in the region, if more than one value is passed. If only one value is
+        passed, then it either returns 1.0 or 0.0, for indicating the value is in the region or not, respectively.
+
+        :param true_value: a np.ndarray of shape (n_classes,) or shape (n_values, n_classes,)
+        :return: float in [0,1]
+        """
+
         within_intervals = np.logical_and(self.I_low <= true_value, true_value <= self.I_high)
         within_all_intervals = np.all(within_intervals, axis=-1, keepdims=True)
         proportion = within_all_intervals.mean()
@@ -589,7 +654,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         sampling_backend: Literal["auto", "numpy", "jax"] = "auto",
         q_grid_size: int = 1001,
         confidence_level: float = 0.95,
-        region: Literal["intervals", "ellipse", "ellipse-clr"] = "intervals",
+        region: Literal["intervals", "ellipse", "ellipse-clr", "hpd"] = "hpd",
     ):
         """
         Initializes the _PushdownACCBase instance.
@@ -607,7 +672,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         :param sampling_backend: Literal["auto", "numpy", "jax"], The sampling backend. Defaults to "auto".
         :param q_grid_size: int, The size of the q grid used if summary = "mode". Defaults to 1001.
         :param confidence_level: float, The confidence level for the confidence region. Defaults to 0.95.
-        :param region: Literal["intervals", "ellipse", "ellipse-clr"], The method for constructing
+        :param region: Literal["intervals", "ellipse", "ellipse-clr", "hpd"], The method for constructing
             confidence regions. Set to `intervals` for constructing confidence intervals (default), or to
             `ellipse` for constructing an ellipse in the probability simplex, or to `ellipse-clr` for
             constructing an ellipse in the Centered-Log Ratio (CLR) unconstrained space.
@@ -709,7 +774,8 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         q_arr, valid = self._transform_q(q_hat_c, np.asarray([tpr_mean]), np.asarray([fpr_mean]))
         q = float(q_arr[0])
         if not np.isfinite(q):
-            q = float(np.clip(q_hat_c, 0.0, 1.0))
+            q = q_hat_c
+        q = float(np.clip(q, 0.0, 1.0))
         self.posterior_q_samples_ = None
         return q
 
@@ -728,7 +794,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
 
         if valid_q.size == 0:
             q = self._plug_in_estimate(q_hat_c)
-            return np.asarray([[1.0 - q, q]], dtype=float)
+            return np.asarray([q], dtype=float)
 
         return valid_q
 
