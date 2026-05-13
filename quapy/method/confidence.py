@@ -13,7 +13,7 @@ from quapy.method.base import BinaryQuantifier
 from scipy.stats import chi2
 from sklearn.utils import resample
 from abc import ABC, abstractmethod, ABCMeta
-from scipy.special import softmax, factorial
+from scipy.special import softmax, factorial, gammaln, logsumexp
 import copy
 from functools import lru_cache
 
@@ -544,6 +544,13 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
     :param region: string, set to `intervals` for constructing confidence intervals (default), or to
         `ellipse` for constructing an ellipse in the probability simplex, or to `ellipse-clr` for
         constructing an ellipse in the Centered-Log Ratio (CLR) unconstrained space.
+    :param backend: string, set to `nuts` for the original NumPyro NUTS sampler (default), or to
+        `binary_grid` for a fast binary-only grid approximation of the marginal prevalence posterior.
+    :param cache_posteriors: bool, whether to cache posterior samples by predicted-label counts.
+    :param q_grid_size: int, number of prevalence grid points used by `binary_grid`.
+    :param posterior_conditional_samples: int, number of TPR/FPR samples used by `binary_grid` to integrate
+        validation uncertainty.
+    :param posterior_seed: int, random seed used by `binary_grid` for conditional TPR/FPR samples.
     """
 
     def __init__(
@@ -556,14 +563,25 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
         mcmc_seed: int = 0,
         confidence_level: float = 0.95,
         region: Literal["intervals", "ellipse", "ellipse-clr"] = "intervals",
+        backend: Literal["nuts", "binary_grid"] = "nuts",
+        cache_posteriors: bool = False,
+        q_grid_size: int = 1001,
+        posterior_conditional_samples: int = 4096,
+        posterior_seed: int = 0,
     ):
 
         if num_warmup <= 0:
             raise ValueError(f"parameter {num_warmup=} must be a positive integer")
         if num_samples <= 0:
             raise ValueError(f"parameter {num_samples=} must be a positive integer")
+        if backend not in {"nuts", "binary_grid"}:
+            raise ValueError("backend must be one of {'nuts', 'binary_grid'}")
+        if q_grid_size <= 2:
+            raise ValueError("q_grid_size must be > 2")
+        if posterior_conditional_samples <= 0:
+            raise ValueError("posterior_conditional_samples must be > 0")
 
-        if _bayesian.DEPENDENCIES_INSTALLED is False:
+        if backend == "nuts" and _bayesian.DEPENDENCIES_INSTALLED is False:
             raise ImportError("Auxiliary dependencies are required. Run `$ pip install quapy[bayes]` to install them.")
 
         super().__init__(classifier, fit_classifier, val_split)
@@ -572,6 +590,11 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
         self.mcmc_seed = mcmc_seed
         self.confidence_level = confidence_level
         self.region = region
+        self.backend = backend
+        self.cache_posteriors = bool(cache_posteriors)
+        self.q_grid_size = int(q_grid_size)
+        self.posterior_conditional_samples = int(posterior_conditional_samples)
+        self.posterior_seed = int(posterior_seed)
 
         # Array of shape (n_classes, n_predicted_classes,) where entry (y, c) is the number of instances
         # labeled as class y and predicted as class c.
@@ -580,6 +603,8 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
 
         # Dictionary with posterior samples, set when `aggregate` is provided.
         self._samples = None
+        self._posterior_cache = {}
+        self._binary_grid_conditionals = None
 
     def aggregation_fit(self, classif_predictions, labels):
         """
@@ -595,20 +620,109 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
             y_pred=pred_labels,
             labels=self.classifier.classes_,
         ).astype(float)
+        if self.backend == "binary_grid" and self._n_and_c_labeled.shape != (2, 2):
+            raise ValueError("backend='binary_grid' is only supported for binary classification problems")
+        self._posterior_cache.clear()
+        self._binary_grid_conditionals = None
+
+    def _posterior_cache_key(self, n_c_unlabeled: np.ndarray):
+        return tuple(np.asarray(n_c_unlabeled, dtype=int).tolist())
+
+    def _binary_confusion_beta_params(self):
+        if self._n_and_c_labeled is None:
+            raise ValueError("aggregation_fit must be called before sampling")
+        if self._n_and_c_labeled.shape != (2, 2):
+            raise ValueError("backend='binary_grid' is only supported for binary classification problems")
+
+        tn = self._n_and_c_labeled[0, 0]
+        fp = self._n_and_c_labeled[0, 1]
+        fn = self._n_and_c_labeled[1, 0]
+        tp = self._n_and_c_labeled[1, 1]
+        return tp + 1.0, fn + 1.0, fp + 1.0, tn + 1.0
+
+    def _get_binary_grid_conditionals(self):
+        if self._binary_grid_conditionals is not None:
+            return self._binary_grid_conditionals
+
+        tpr_alpha, tpr_beta, fpr_alpha, fpr_beta = self._binary_confusion_beta_params()
+        rng = np.random.default_rng(self.posterior_seed)
+        n = self.posterior_conditional_samples
+        tpr = rng.beta(tpr_alpha, tpr_beta, size=n)
+        fpr = rng.beta(fpr_alpha, fpr_beta, size=n)
+        self._binary_grid_conditionals = tpr, fpr
+        return self._binary_grid_conditionals
+
+    def _sample_binary_grid_posterior(self, n_c_unlabeled: np.ndarray) -> dict:
+        n_c_unlabeled = np.asarray(n_c_unlabeled, dtype=int)
+        n = int(n_c_unlabeled.sum())
+        k = int(n_c_unlabeled[1])
+        if n <= 0:
+            raise ValueError("cannot sample posterior for an empty unlabeled sample")
+
+        q_grid = np.linspace(0.0, 1.0, self.q_grid_size)
+        tpr, fpr = self._get_binary_grid_conditionals()
+        prob_c_pos = fpr[:, None] * (1.0 - q_grid[None, :]) + tpr[:, None] * q_grid[None, :]
+        prob_c_pos = np.clip(prob_c_pos, 1e-12, 1.0 - 1e-12)
+
+        log_comb = gammaln(n + 1.0) - gammaln(k + 1.0) - gammaln(n - k + 1.0)
+        log_likelihood = log_comb + k * np.log(prob_c_pos) + (n - k) * np.log1p(-prob_c_pos)
+        log_weights = logsumexp(log_likelihood, axis=0) - np.log(len(tpr))
+        log_weights -= logsumexp(log_weights)
+        weights = np.exp(log_weights)
+
+        if not np.isfinite(weights).all() or weights.sum() <= 0:
+            weights = np.ones_like(q_grid) / len(q_grid)
+
+        cdf = np.cumsum(weights)
+        cdf[-1] = 1.0
+        quantiles = (np.arange(self.num_samples, dtype=float) + 0.5) / self.num_samples
+        q_samples = q_grid[np.searchsorted(cdf, quantiles, side="left")]
+
+        conditional_seed = (self.posterior_seed + 1_000_003 * k + 9_176 * n) % (2**32)
+        conditional_rng = np.random.default_rng(conditional_seed)
+        conditional_idx = conditional_rng.integers(0, len(tpr), size=self.num_samples)
+        tpr_samples = tpr[conditional_idx]
+        fpr_samples = fpr[conditional_idx]
+        p_test_y = F.as_binary_prevalence(q_samples)
+        p_c_cond_y = np.stack(
+            [
+                np.stack([1.0 - fpr_samples, fpr_samples], axis=1),
+                np.stack([1.0 - tpr_samples, tpr_samples], axis=1),
+            ],
+            axis=1,
+        )
+        p_test_c = np.einsum("syc,sy->sc", p_c_cond_y, p_test_y)
+        return {
+            _bayesian.P_TEST_Y: p_test_y,
+            _bayesian.P_C_COND_Y: p_c_cond_y,
+            _bayesian.P_TEST_C: p_test_c,
+        }
 
     def sample_from_posterior(self, classif_predictions):
         if self._n_and_c_labeled is None:
             raise ValueError("aggregation_fit must be called before sample_from_posterior")
 
         n_c_unlabeled = F.counts_from_labels(classif_predictions, self.classifier.classes_).astype(float)
+        cache_key = self._posterior_cache_key(n_c_unlabeled)
+        if self.cache_posteriors and cache_key in self._posterior_cache:
+            self._samples = self._posterior_cache[cache_key]
+            return self._samples
 
-        self._samples = _bayesian.sample_posterior(
-            n_c_unlabeled=n_c_unlabeled,
-            n_y_and_c_labeled=self._n_and_c_labeled,
-            num_warmup=self.num_warmup,
-            num_samples=self.num_samples,
-            seed=self.mcmc_seed,
-        )
+        if self.backend == "nuts":
+            self._samples = _bayesian.sample_posterior(
+                n_c_unlabeled=n_c_unlabeled,
+                n_y_and_c_labeled=self._n_and_c_labeled,
+                num_warmup=self.num_warmup,
+                num_samples=self.num_samples,
+                seed=self.mcmc_seed,
+            )
+        elif self.backend == "binary_grid":
+            self._samples = self._sample_binary_grid_posterior(n_c_unlabeled)
+        else:
+            raise RuntimeError(f"unexpected backend {self.backend!r}")
+
+        if self.cache_posteriors:
+            self._posterior_cache[cache_key] = self._samples
         return self._samples
 
     def get_prevalence_samples(self):
