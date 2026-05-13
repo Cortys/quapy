@@ -860,9 +860,10 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         valid_den = np.abs(den) >= eps
 
         if self.support_strategy == "regularize_denominator":
+            num = q_hat_c - p_minus
             den = np.where(valid_den, den, np.sign(den) * eps)
-            den = np.where(np.abs(den) > 0, den, eps)
-            q = (q_hat_c - p_minus) / den
+            den = np.where(np.abs(den) > 0, den, np.where(num < 0.0, -eps, eps))
+            q = num / den
             return np.clip(q, 0.0, 1.0), finite
 
         q = np.empty_like(den, dtype=float)
@@ -875,8 +876,8 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
             return q, finite
 
         in_support = (q >= 0.0) & (q <= 1.0)
-        valid = finite & valid_den & in_support
         if self.support_strategy == "reject_small_denominator":
+            valid = finite & valid_den & in_support
             return q, valid
 
         raise RuntimeError(f"unexpected support strategy {self.support_strategy}")

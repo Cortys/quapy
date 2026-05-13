@@ -73,3 +73,18 @@ def test_pushdown_methods_handle_near_zero_denominator():
     q_point.fit(X, y)
     prev_point = q_point.quantify(X[:40])
     assert _is_valid_prev(prev_point)
+
+
+def test_regularize_denominator_handles_zero_without_changing_small_sign():
+    q = PushdownACC(
+        support_strategy="regularize_denominator",
+        denominator_epsilon=0.5,
+    )
+
+    q_samples, valid = q._transform_q(0.3, np.asarray([0.5]), np.asarray([0.5]))
+    assert valid[0]
+    assert q_samples[0] == 0.4
+
+    q_samples, valid = q._transform_q(0.3, np.asarray([0.51]), np.asarray([0.5]))
+    assert valid[0]
+    assert q_samples[0] == 0.0

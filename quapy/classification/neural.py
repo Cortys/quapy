@@ -6,6 +6,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.metrics import accuracy_score, f1_score
 from torch.nn.utils.rnn import pad_sequence
 from tqdm import tqdm
@@ -15,7 +16,7 @@ from quapy.data import LabelledCollection
 from quapy.util import EarlyStop
 
 
-class NeuralClassifierTrainer:
+class NeuralClassifierTrainer(ClassifierMixin, BaseEstimator):
     """
     Trains a neural network for text classification.
 
@@ -537,7 +538,6 @@ class CNNnet(TextClassifierNet):
         :return: integer
         """
         return self.vocabulary_size_
-
 
 
 
