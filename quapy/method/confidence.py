@@ -752,14 +752,14 @@ class BayesianCC(AggregativeCrispQuantifier, WithConfidenceABC):
 class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceABC, metaclass=ABCMeta):
     SUPPORT_STRATEGIES = {"clip", "reject_small_denominator", "regularize_denominator"}
     SUMMARIES = {"mean", "mode", "plug_in"}
+    TRANSFER_DISTANCES = {"fisher", "euclidean"}
 
     def __init__(
         self,
         classifier: BaseEstimator | None = None,
         fit_classifier=True,
         val_split: int | float | tuple = 5,
-        beta_prior_alpha: float = 1.0,
-        beta_prior_beta: float = 1.0,
+        beta_prior: float = 0.5,
         denominator_epsilon: float = 1e-6,
         support_strategy: Literal["clip", "reject_small_denominator", "regularize_denominator"] = "clip",
         summary: Literal["mean", "mode"] = "mean",
@@ -769,6 +769,8 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         q_grid_size: int = 1001,
         confidence_level: float = 0.95,
         region: Literal["intervals", "ellipse", "ellipse-clr", "hpd"] = "hpd",
+        transfer_epsilon: float = 0.0,
+        transfer_distance: Literal["fisher", "euclidean"] = "fisher",
     ):
         """
         Initializes the _PushdownACCBase instance.
@@ -776,8 +778,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         :param classifier: BaseEstimator, The classifier to use.
         :param fit_classifier: bool, Whether to fit the classifier. Defaults to True.
         :param val_split: int | float | tuple, The validation split. Defaults to 5.
-        :param beta_prior_alpha: float, The alpha parameter for the beta prior. Defaults to 1.0.
-        :param beta_prior_beta: float, The beta parameter for the beta prior. Defaults to 1.0.
+        :param beta_prior: float, The beta prior. Defaults to 0.5.
         :param denominator_epsilon: float, The epsilon value for the denominator. Defaults to 1e-6.
         :param support_strategy: Literal["clip", "reject_small_denominator", "regularize_denominator"], The support strategy used for sampling from the prevalence distribution. Defaults to "clip".
         :param summary: Literal["mean", "mode"], How samples from the prevalence distribution should be summarized. Defaults to "mean".
@@ -790,10 +791,12 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
             confidence regions. Set to `intervals` for constructing confidence intervals (default), or to
             `ellipse` for constructing an ellipse in the probability simplex, or to `ellipse-clr` for
             constructing an ellipse in the Centered-Log Ratio (CLR) unconstrained space.
+        :param transfer_epsilon: float, Maximum source-to-target confusion-rate transfer radius. Defaults to 0.0,
+            which preserves ordinary Pushdown-ACC/PACC behavior.
+        :param transfer_distance: Literal["fisher", "euclidean"], Distance used by the bounded transfer kernel.
         """
         super().__init__(classifier, fit_classifier, val_split)
-        self.beta_prior_alpha = float(beta_prior_alpha)
-        self.beta_prior_beta = float(beta_prior_beta)
+        self.beta_prior = float(beta_prior)
         self.denominator_epsilon = float(denominator_epsilon)
         self.support_strategy = support_strategy
         self.summary = summary
@@ -804,10 +807,13 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         self._beta_params: dict | None = None
         self.confidence_level = confidence_level
         self.region = region
+        self.transfer_epsilon = float(transfer_epsilon)
+        self.transfer_distance = transfer_distance
+        self.transfer_acceptance_rate_ = 1.0
 
     def _check_init_parameters(self):
-        if self.beta_prior_alpha <= 0 or self.beta_prior_beta <= 0:
-            raise ValueError("beta priors must be > 0")
+        if self.beta_prior <= 0:
+            raise ValueError("beta prior must be > 0")
         if self.denominator_epsilon <= 0:
             raise ValueError("denominator_epsilon must be > 0")
         if self.support_strategy not in self.SUPPORT_STRATEGIES:
@@ -822,6 +828,12 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
             raise ValueError("q_grid_size must be > 2")
         if self.sampling_backend not in {"auto", "numpy", "jax"}:
             raise ValueError("sampling_backend must be one of {'auto', 'numpy', 'jax'}")
+        if self.transfer_epsilon < 0:
+            raise ValueError("transfer_epsilon must be >= 0")
+        if self.transfer_distance not in self.TRANSFER_DISTANCES:
+            raise ValueError(
+                f"unknown transfer_distance={self.transfer_distance!r}; valid={sorted(self.TRANSFER_DISTANCES)}"
+            )
 
     def fit(self, X, y):
         self._check_binary(y, self.__class__.__name__)
@@ -848,7 +860,73 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
             p_minus = rng.beta(a_fpr, b_fpr, size=n)
             backend = "numpy"
 
+        if self.transfer_epsilon > 0:
+            rng = np.random.default_rng((self.posterior_seed + 1_000_003) % (2**32))
+            p_plus, p_minus = self._sample_target_rate_pair(p_plus, p_minus, rng)
+            backend = f"{backend}+{self.transfer_distance}_transfer"
+        else:
+            self.transfer_acceptance_rate_ = 1.0
+
         return p_plus, p_minus, backend
+
+    def _sample_target_rate_pair(self, p_plus, p_minus, rng):
+        if self.transfer_distance == "fisher":
+            return self._sample_target_rate_pair_fisher(p_plus, p_minus, rng)
+        if self.transfer_distance == "euclidean":
+            return self._sample_target_rate_pair_euclidean(p_plus, p_minus, rng)
+        raise RuntimeError(f"unexpected transfer distance {self.transfer_distance}")
+
+    def _sample_transfer_delta(self, size: int, rng):
+        u = rng.uniform(0.0, 1.0, size=size)
+        phi = rng.uniform(0.0, 2.0 * np.pi, size=size)
+        rho = self.transfer_epsilon * np.sqrt(u)
+        return rho * np.cos(phi), rho * np.sin(phi)
+
+    def _sample_target_rate_pair_fisher(self, p_plus, p_minus, rng):
+        theta_plus = 2.0 * np.arcsin(np.sqrt(p_plus))
+        theta_minus = 2.0 * np.arcsin(np.sqrt(p_minus))
+        target_plus = np.empty_like(p_plus, dtype=float)
+        target_minus = np.empty_like(p_minus, dtype=float)
+        pending = np.ones_like(p_plus, dtype=bool)
+        proposed = 0
+
+        while np.any(pending):
+            idx = np.flatnonzero(pending)
+            proposed += len(idx)
+            delta_plus, delta_minus = self._sample_transfer_delta(len(idx), rng)
+            cand_plus = theta_plus[idx] + delta_plus
+            cand_minus = theta_minus[idx] + delta_minus
+            accepted = (0.0 <= cand_plus) & (cand_plus <= np.pi) & (0.0 <= cand_minus) & (cand_minus <= np.pi)
+            if np.any(accepted):
+                accepted_idx = idx[accepted]
+                target_plus[accepted_idx] = np.sin(cand_plus[accepted] / 2.0) ** 2
+                target_minus[accepted_idx] = np.sin(cand_minus[accepted] / 2.0) ** 2
+                pending[accepted_idx] = False
+
+        self.transfer_acceptance_rate_ = float(len(p_plus) / proposed) if proposed else 1.0
+        return target_plus, target_minus
+
+    def _sample_target_rate_pair_euclidean(self, p_plus, p_minus, rng):
+        target_plus = np.empty_like(p_plus, dtype=float)
+        target_minus = np.empty_like(p_minus, dtype=float)
+        pending = np.ones_like(p_plus, dtype=bool)
+        proposed = 0
+
+        while np.any(pending):
+            idx = np.flatnonzero(pending)
+            proposed += len(idx)
+            delta_plus, delta_minus = self._sample_transfer_delta(len(idx), rng)
+            cand_plus = p_plus[idx] + delta_plus
+            cand_minus = p_minus[idx] + delta_minus
+            accepted = (0.0 <= cand_plus) & (cand_plus <= 1.0) & (0.0 <= cand_minus) & (cand_minus <= 1.0)
+            if np.any(accepted):
+                accepted_idx = idx[accepted]
+                target_plus[accepted_idx] = cand_plus[accepted]
+                target_minus[accepted_idx] = cand_minus[accepted]
+                pending[accepted_idx] = False
+
+        self.transfer_acceptance_rate_ = float(len(p_plus) / proposed) if proposed else 1.0
+        return target_plus, target_minus
 
     def _transform_q(self, q_hat_c, p_plus, p_minus):
         p_plus = np.asarray(p_plus, dtype=float)
@@ -980,10 +1058,10 @@ class PushdownACC(AggregativeCrispQuantifier, _PushdownACCBase):
         tn = float(np.sum((labels != pos) & (preds != pos)))
 
         self._beta_params = {
-            "tpr_alpha": tp + self.beta_prior_alpha,
-            "tpr_beta": fn + self.beta_prior_beta,
-            "fpr_alpha": fp + self.beta_prior_alpha,
-            "fpr_beta": tn + self.beta_prior_beta,
+            "tpr_alpha": tp + self.beta_prior,
+            "tpr_beta": fn + self.beta_prior,
+            "fpr_alpha": fp + self.beta_prior,
+            "fpr_beta": tn + self.beta_prior,
         }
         return self
 
@@ -1029,9 +1107,9 @@ class PushdownPACC(AggregativeSoftQuantifier, _PushdownACCBase):
         tn = float(np.sum(1.0 - pos_probs[neg_mask]))
 
         self._beta_params = {
-            "tpr_alpha": tp + self.beta_prior_alpha,
-            "tpr_beta": fn + self.beta_prior_beta,
-            "fpr_alpha": fp + self.beta_prior_alpha,
-            "fpr_beta": tn + self.beta_prior_beta,
+            "tpr_alpha": tp + self.beta_prior,
+            "tpr_beta": fn + self.beta_prior,
+            "fpr_alpha": fp + self.beta_prior,
+            "fpr_beta": tn + self.beta_prior,
         }
         return self

@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from sklearn.datasets import make_classification
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
@@ -88,3 +89,76 @@ def test_regularize_denominator_handles_zero_without_changing_small_sign():
     q_samples, valid = q._transform_q(0.3, np.asarray([0.51]), np.asarray([0.5]))
     assert valid[0]
     assert q_samples[0] == 0.0
+
+
+def test_transfer_epsilon_zero_preserves_pushdown_acc_samples():
+    X, y = _binary_data(seed=13)
+    val_split = (X[:80], y[:80])
+    kwargs = {
+        "val_split": val_split,
+        "summary": "mean",
+        "support_strategy": "reject_small_denominator",
+        "num_posterior_samples": 1000,
+        "posterior_seed": 19,
+        "sampling_backend": "numpy",
+    }
+    baseline = PushdownACC(classifier=LogisticRegression(max_iter=500), **kwargs).fit(X[80:], y[80:])
+    transferred = PushdownACC(
+        classifier=LogisticRegression(max_iter=500), **kwargs, transfer_epsilon=0.0, transfer_distance="fisher"
+    ).fit(X[80:], y[80:])
+
+    baseline_samples = baseline.sample_from_posterior(baseline.classify(X[:50]))
+    transferred_samples = transferred.sample_from_posterior(transferred.classify(X[:50]))
+
+    assert np.array_equal(baseline_samples, transferred_samples)
+    assert transferred.transfer_acceptance_rate_ == 1.0
+
+
+@pytest.mark.parametrize("transfer_distance", ["fisher", "euclidean"])
+def test_pushdown_acc_transfer_returns_valid_prevalence(transfer_distance):
+    X, y = _binary_data(seed=17)
+    q = PushdownACC(
+        classifier=LogisticRegression(max_iter=500),
+        val_split=(X[:80], y[:80]),
+        summary="mean",
+        support_strategy="reject_small_denominator",
+        num_posterior_samples=1500,
+        posterior_seed=23,
+        sampling_backend="numpy",
+        transfer_epsilon=0.05,
+        transfer_distance=transfer_distance,
+    )
+    q.fit(X[80:], y[80:])
+    prev = q.quantify(X[:60])
+
+    assert _is_valid_prev(prev)
+    assert 0.0 < q.transfer_acceptance_rate_ <= 1.0
+
+
+@pytest.mark.parametrize("transfer_distance", ["fisher", "euclidean"])
+def test_pushdown_pacc_transfer_returns_valid_prevalence(transfer_distance):
+    X, y = _binary_data(seed=29)
+    q = PushdownPACC(
+        classifier=LogisticRegression(max_iter=500),
+        val_split=(X[:80], y[:80]),
+        summary="mean",
+        support_strategy="reject_small_denominator",
+        num_posterior_samples=1500,
+        posterior_seed=31,
+        sampling_backend="numpy",
+        transfer_epsilon=0.05,
+        transfer_distance=transfer_distance,
+    )
+    q.fit(X[80:], y[80:])
+    prev = q.quantify(X[:60])
+
+    assert _is_valid_prev(prev)
+    assert 0.0 < q.transfer_acceptance_rate_ <= 1.0
+
+
+def test_transfer_parameter_validation():
+    with pytest.raises(ValueError, match="transfer_epsilon"):
+        PushdownACC(transfer_epsilon=-0.1)._check_init_parameters()
+
+    with pytest.raises(ValueError, match="transfer_distance"):
+        PushdownACC(transfer_distance="unknown")._check_init_parameters()
