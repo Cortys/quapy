@@ -30,6 +30,8 @@ AGGREGATIVE_METHODS = {
     aggregative.KDEyHD,
     # aggregative.OneVsAllAggregative,
     confidence.BayesianCC,
+    confidence.DiscretePushdownACC,
+    confidence.FiniteSamplePushdownACC,
     confidence.PushdownACC,
     confidence.PushdownPACC,
 }
@@ -43,6 +45,8 @@ BINARY_METHODS = {
     aggregative.MAX,
     aggregative.MS,
     aggregative.MS2,
+    confidence.DiscretePushdownACC,
+    confidence.FiniteSamplePushdownACC,
     confidence.PushdownACC,
     confidence.PushdownPACC,
 }

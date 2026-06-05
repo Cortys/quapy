@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, overload
 import numpy as np
 from sklearn.base import BaseEstimator
 from sklearn.metrics import confusion_matrix
@@ -22,7 +22,7 @@ try:
 
     JAX_AVAILABLE = True
 except Exception:
-    jrandom = None  # type:ignore[invalid-assignment]
+    jrandom = None  # ty:ignore[invalid-assignment]
     JAX_AVAILABLE = False
 
 """
@@ -142,6 +142,27 @@ class WithConfidenceABC(ABC):
             raise NotImplementedError(f"unknown method {method}")
 
         return region
+
+
+def _normalize_confidence_levels(confidence_level, default_confidence_level):
+    if confidence_level is None:
+        confidence_level = default_confidence_level
+
+    levels = np.asarray(confidence_level, dtype=float)
+    if levels.ndim == 0:
+        level = float(levels)
+        if not np.isfinite(level) or not 0.0 < level < 1.0:
+            raise ValueError(f"confidence_level={level!r} must be in range (0, 1)")
+        return level, False
+
+    if levels.ndim != 1:
+        raise ValueError("confidence_level must be a scalar or a one-dimensional array-like")
+    if levels.size == 0:
+        raise ValueError("confidence_level must contain at least one value")
+    if not np.isfinite(levels).all() or not ((0.0 < levels) & (levels < 1.0)).all():
+        raise ValueError("all confidence_level values must be in range (0, 1)")
+
+    return [float(level) for level in levels], True
 
 
 def simplex_volume(n):
@@ -762,7 +783,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         beta_prior: float = 0.5,
         denominator_epsilon: float = 1e-6,
         support_strategy: Literal["clip", "reject_small_denominator", "regularize_denominator"] = "clip",
-        summary: Literal["mean", "mode"] = "mean",
+        summary: Literal["mean", "mode", "plug_in", "rounded_mean"] = "mean",
         num_posterior_samples: int = 20_000,
         posterior_seed: int = 0,
         sampling_backend: Literal["auto", "numpy", "jax"] = "auto",
@@ -781,7 +802,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         :param beta_prior: float, The beta prior. Defaults to 0.5.
         :param denominator_epsilon: float, The epsilon value for the denominator. Defaults to 1e-6.
         :param support_strategy: Literal["clip", "reject_small_denominator", "regularize_denominator"], The support strategy used for sampling from the prevalence distribution. Defaults to "clip".
-        :param summary: Literal["mean", "mode"], How samples from the prevalence distribution should be summarized. Defaults to "mean".
+        :param summary: Literal["mean", "mode", "plug_in", "rounded_mean"], How the posterior should be summarized. Defaults to "mean".
         :param num_posterior_samples: int, The number of posterior samples. Defaults to 20_000.
         :param posterior_seed: int, The seed for the posterior sampling. Defaults to 0.
         :param sampling_backend: Literal["auto", "numpy", "jax"], The sampling backend. Defaults to "auto".
@@ -840,7 +861,7 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         return super().fit(X, y)
 
     def _sample_beta_pair(self):
-        params: dict = self._beta_params  # type:ignore[invalid-assignment]
+        params: dict = self._beta_params  # ty:ignore[invalid-assignment]
         a_tpr = params["tpr_alpha"]
         b_tpr = params["tpr_beta"]
         a_fpr = params["fpr_alpha"]
@@ -962,8 +983,8 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
 
     def _plug_in_estimate(self, q_hat_c):
         params = self._beta_params
-        tpr_mean = params["tpr_alpha"] / (params["tpr_alpha"] + params["tpr_beta"])  # type:ignore[not-subscriptable]
-        fpr_mean = params["fpr_alpha"] / (params["fpr_alpha"] + params["fpr_beta"])  # type:ignore[not-subscriptable]
+        tpr_mean = params["tpr_alpha"] / (params["tpr_alpha"] + params["tpr_beta"])  # ty:ignore[not-subscriptable]
+        fpr_mean = params["fpr_alpha"] / (params["fpr_alpha"] + params["fpr_beta"])  # ty:ignore[not-subscriptable]
         q_arr, valid = self._transform_q(q_hat_c, np.asarray([tpr_mean]), np.asarray([fpr_mean]))
         q = float(q_arr[0])
         if not np.isfinite(q):
@@ -1008,27 +1029,67 @@ class _PushdownACCBase(AggregativeQuantifier, BinaryQuantifier, WithConfidenceAB
         q = self.summarize_posterior_samples(q_samples)
         return F.as_binary_prevalence(q)
 
+    @overload
     def aggregate_conf(
         self, classif_predictions: np.ndarray, confidence_level: float | None = None
-    ) -> tuple[np.ndarray, ConfidenceRegionABC]:
-        if confidence_level is None:
-            confidence_level = self.confidence_level
+    ) -> tuple[np.ndarray, ConfidenceRegionABC]: ...
+
+    @overload
+    def aggregate_conf(
+        self, classif_predictions: np.ndarray, confidence_level: list[float] | np.ndarray
+    ) -> tuple[np.ndarray, list[ConfidenceRegionABC]]: ...
+
+    def aggregate_conf(
+        self, classif_predictions: np.ndarray, confidence_level: float | list[float] | np.ndarray | None = None
+    ) -> tuple[np.ndarray, ConfidenceRegionABC | list[ConfidenceRegionABC]]:
+        confidence_level, multiple_confidence_levels = _normalize_confidence_levels(
+            confidence_level, self.confidence_level
+        )
         q_samples = self.sample_from_posterior(classif_predictions)
         q = self.summarize_posterior_samples(q_samples)
         q_samples = F.as_binary_prevalence(q_samples)
         q = F.as_binary_prevalence(q)
-        region = WithConfidenceABC.construct_region(q_samples, confidence_level=confidence_level, method=self.region)
+        if multiple_confidence_levels:
+            region = [
+                WithConfidenceABC.construct_region(q_samples, confidence_level=level, method=self.region)
+                for level in confidence_level
+            ]
+        else:
+            region = WithConfidenceABC.construct_region(
+                q_samples, confidence_level=confidence_level, method=self.region
+            )
         return q, region
 
-    def quantify_conf(self, instances, confidence_level: float | None = None) -> tuple[np.ndarray, ConfidenceRegionABC]:
+    @overload
+    def quantify_conf(
+        self, instances, confidence_level: float | None = None
+    ) -> tuple[np.ndarray, ConfidenceRegionABC]: ...
+
+    @overload
+    def quantify_conf(
+        self, instances, confidence_level: list[float] | np.ndarray
+    ) -> tuple[np.ndarray, list[ConfidenceRegionABC]]: ...
+
+    def quantify_conf(
+        self, instances, confidence_level: float | list[float] | np.ndarray | None = None
+    ) -> tuple[np.ndarray, ConfidenceRegionABC | list[ConfidenceRegionABC]]:
         classif_predictions = self.classify(instances)
         return self.aggregate_conf(classif_predictions, confidence_level=confidence_level)
 
 
 class PushdownACC(AggregativeCrispQuantifier, _PushdownACCBase):
     """
-    Pushdown-ACC estimates prevalence by propagating posterior uncertainty in TPR/FPR
-    under independent Beta posteriors induced by validation confusion counts.
+    Uncertainty-propagating ACC for crisp classifiers.
+
+    Pushdown-ACC conditions on the observed predicted-label prevalence in the
+    unlabeled sample and propagates posterior uncertainty in TPR/FPR through the
+    ordinary binary ACC inverse. The posterior support is continuous because the
+    random variables are the validation-induced rates, not the finite-sample
+    number of positives in the test sample.
+
+    This method is best interpreted as a calibration-uncertainty posterior for a
+    fixed test sample statistic Q(Y_hat), not as an exact finite-sample posterior
+    over the realizable grid {0/m, ..., m/m}.
 
     The method supports summary modes:
       - mean: Monte Carlo posterior mean of prevalence (default)
@@ -1066,11 +1127,294 @@ class PushdownACC(AggregativeCrispQuantifier, _PushdownACCBase):
         return self
 
 
+def _round_probability_mass_to_counts(probability_mass: np.ndarray, count: int) -> np.ndarray:
+    if count <= 0:
+        raise ValueError("count must be a positive integer")
+
+    probability_mass = np.asarray(probability_mass, dtype=float)
+    if probability_mass.ndim != 1:
+        raise ValueError("probability_mass must be a one-dimensional array")
+    if not np.isfinite(probability_mass).all():
+        raise ValueError("probability_mass must contain only finite values")
+
+    probability_mass = np.clip(probability_mass, 0.0, None)
+    total = float(probability_mass.sum())
+    if total <= 0:
+        raise ValueError("probability_mass must have positive sum")
+    probability_mass = probability_mass / total
+
+    rescaled = probability_mass * count
+    counts = np.floor(rescaled).astype(int)
+    missing = int(count - counts.sum())
+    if missing > 0:
+        order = np.argsort(-(rescaled - counts), kind="stable")
+        counts[order[:missing]] += 1
+    return counts
+
+
+def _log_beta_binomial_pmf(k, n: int, alpha: float, beta: float) -> np.ndarray:
+    k = np.asarray(k, dtype=float)
+    log_pmf = np.full_like(k, -np.inf, dtype=float)
+    valid = (0 <= k) & (k <= n) & np.isfinite(k)
+    if not np.any(valid):
+        return log_pmf
+
+    k_valid = k[valid]
+    log_choose = gammaln(n + 1.0) - gammaln(k_valid + 1.0) - gammaln(n - k_valid + 1.0)
+    log_beta_num = gammaln(k_valid + alpha) + gammaln(n - k_valid + beta) - gammaln(n + alpha + beta)
+    log_beta_den = gammaln(alpha) + gammaln(beta) - gammaln(alpha + beta)
+    log_pmf[valid] = log_choose + log_beta_num - log_beta_den
+    return log_pmf
+
+
+def _log_beta_binomial_convolution_pmf(
+    predicted_positive_count: int,
+    true_positive_count: int,
+    sample_size: int,
+    tpr_alpha: float,
+    tpr_beta: float,
+    fpr_alpha: float,
+    fpr_beta: float,
+) -> float:
+    if not 0 <= true_positive_count <= sample_size:
+        return float("-inf")
+    if not 0 <= predicted_positive_count <= sample_size:
+        return float("-inf")
+
+    false_count = sample_size - true_positive_count
+    u_min = max(0, predicted_positive_count - false_count)
+    u_max = min(true_positive_count, predicted_positive_count)
+    if u_min > u_max:
+        return float("-inf")
+
+    u = np.arange(u_min, u_max + 1, dtype=float)
+    log_terms = _log_beta_binomial_pmf(u, true_positive_count, tpr_alpha, tpr_beta) + _log_beta_binomial_pmf(
+        predicted_positive_count - u,
+        false_count,
+        fpr_alpha,
+        fpr_beta,
+    )
+    return float(logsumexp(log_terms))
+
+
+class DiscretePushdownACC(PushdownACC):
+    """
+    Discrete-support variant of Pushdown-ACC.
+
+    This method keeps the Pushdown-ACC calibration model but evaluates a
+    posterior mass function on the finite grid {0/m, ..., m/m}. Its likelihood
+    treats the observed number of predicted positives as a binomial count with
+    marginal success probability FPR + q(TPR-FPR). This makes the returned point
+    estimate and confidence regions live on the realizable finite-sample grid,
+    while preserving the existing grid-posterior behavior.
+
+    For the exact finite-sample posterior over the true positive count J, see
+    :class:`FiniteSamplePushdownACC`.
+    """
+
+    def _predicted_positive_count(self, classif_predictions: np.ndarray) -> tuple[int, int]:
+        preds = np.asarray(classif_predictions)
+        if preds.ndim != 1:
+            raise ValueError(f"{self.__class__.__name__} expects crisp predictions with shape (n,)")
+        pos = self.classifier.classes_[1]
+        return int(np.sum(preds == pos)), int(len(preds))
+
+    def _discrete_prevalence_posterior(self, classif_predictions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if self._beta_params is None:
+            raise ValueError("aggregation_fit must be called before computing the discrete posterior")
+
+        positive_count, sample_size = self._predicted_positive_count(classif_predictions)
+        if sample_size <= 0:
+            raise ValueError("cannot quantify an empty sample")
+
+        grid = np.arange(sample_size + 1, dtype=float) / sample_size
+        p_plus, p_minus, _ = self._sample_beta_pair()
+        finite = np.isfinite(p_plus) & np.isfinite(p_minus)
+        p_plus = np.asarray(p_plus[finite], dtype=float)
+        p_minus = np.asarray(p_minus[finite], dtype=float)
+        if len(p_plus) == 0:
+            raise ValueError("no finite TPR/FPR samples available for the discrete posterior")
+
+        log_mass = np.empty_like(grid)
+        chunk_size = 2048
+        for start in range(0, len(grid), chunk_size):
+            stop = min(start + chunk_size, len(grid))
+            q = grid[start:stop]
+            theta = p_minus[:, None] + q[None, :] * (p_plus[:, None] - p_minus[:, None])
+            theta = np.clip(theta, 0.0, 1.0)
+
+            with np.errstate(divide="ignore", invalid="ignore"):
+                if positive_count == 0:
+                    positive_term = 0.0
+                else:
+                    positive_term = positive_count * np.log(theta)
+                negative_count = sample_size - positive_count
+                if negative_count == 0:
+                    negative_term = 0.0
+                else:
+                    negative_term = negative_count * np.log1p(-theta)
+
+            log_terms = positive_term + negative_term
+            log_mass[start:stop] = logsumexp(log_terms, axis=0) - np.log(len(p_plus))
+
+        log_norm = logsumexp(log_mass)
+        if not np.isfinite(log_norm):
+            raise ValueError("discrete posterior has no finite mass")
+
+        posterior_mass = np.exp(log_mass - log_norm)
+        return grid, posterior_mass
+
+    def _summarize_discrete_posterior(self, grid: np.ndarray, posterior_mass: np.ndarray) -> float:
+        if self.summary == "mode":
+            return float(grid[int(np.argmax(posterior_mass))])
+        if self.summary == "mean":
+            sample_size = len(grid) - 1
+            posterior_mean_count = float(np.sum(grid * posterior_mass) * sample_size)
+            count = int(np.clip(np.floor(posterior_mean_count + 0.5), 0, sample_size))
+            return float(grid[count])
+        raise RuntimeError(f"unexpected summary {self.summary}")
+
+    def _posterior_mass_to_samples(self, grid: np.ndarray, posterior_mass: np.ndarray) -> np.ndarray:
+        counts = _round_probability_mass_to_counts(posterior_mass, count=int(self.num_posterior_samples))
+        return np.repeat(grid, counts)
+
+    def aggregate(self, classif_predictions: np.ndarray):
+        grid, posterior_mass = self._discrete_prevalence_posterior(classif_predictions)
+        q = self._summarize_discrete_posterior(grid, posterior_mass)
+        return F.as_binary_prevalence(q)
+
+    @overload
+    def aggregate_conf(
+        self, classif_predictions: np.ndarray, confidence_level: float | None = None
+    ) -> tuple[np.ndarray, ConfidenceRegionABC]: ...
+
+    @overload
+    def aggregate_conf(
+        self, classif_predictions: np.ndarray, confidence_level: list[float] | np.ndarray
+    ) -> tuple[np.ndarray, list[ConfidenceRegionABC]]: ...
+
+    def aggregate_conf(
+        self, classif_predictions: np.ndarray, confidence_level: float | list[float] | np.ndarray | None = None
+    ) -> tuple[np.ndarray, ConfidenceRegionABC | list[ConfidenceRegionABC]]:
+        confidence_level, multiple_confidence_levels = _normalize_confidence_levels(
+            confidence_level, self.confidence_level
+        )
+        grid, posterior_mass = self._discrete_prevalence_posterior(classif_predictions)
+        q = self._summarize_discrete_posterior(grid, posterior_mass)
+        q_samples = self._posterior_mass_to_samples(grid, posterior_mass)
+        q_samples = F.as_binary_prevalence(q_samples)
+        if multiple_confidence_levels:
+            region = [
+                WithConfidenceABC.construct_region(q_samples, confidence_level=level, method=self.region)
+                for level in confidence_level
+            ]
+        else:
+            region = WithConfidenceABC.construct_region(
+                q_samples,
+                confidence_level=confidence_level,
+                method=self.region,
+            )
+        return F.as_binary_prevalence(q), region
+
+
+class FiniteSamplePushdownACC(DiscretePushdownACC):
+    """
+    Exact finite-sample Pushdown-ACC under prior-probability shift.
+
+    This method targets the realized test-sample prevalence J/m, where J is the
+    unknown number of positives in the unlabeled sample of size m. Given the
+    observed number K of predicted positives, it computes the posterior
+
+        P(J=j | K, D_cal) ∝ P(K | J=j, D_cal) P(J=j)
+
+    on the finite support j in {0, ..., m}. The predictive likelihood integrates
+    the independent Beta posteriors over TPR and FPR in closed form:
+
+        K | J=j = BetaBinomial(j, TPR posterior)
+                + BetaBinomial(m-j, FPR posterior)
+
+    i.e., a convolution of the positive-class and negative-class predictive
+    count distributions. This is the finite-sample counterpart of crisp
+    Pushdown-ACC under strict PPS/label-shift assumptions.
+
+    Transfer-radius robustness is intentionally unsupported here because the
+    closed-form beta-binomial convolution assumes the calibration and test
+    conditional prediction rates are the same.
+
+    The method supports summary modes:
+      - mean: exact posterior expected prevalence over the finite support (default)
+      - rounded_mean: legacy rounded-to-grid posterior mean
+      - mode: finite-grid posterior mode
+    """
+
+    SUMMARIES = {"mean", "rounded_mean", "mode"}
+
+    def _check_init_parameters(self):
+        super()._check_init_parameters()
+        if self.transfer_epsilon > 0:
+            raise ValueError(
+                f"{self.__class__.__name__} does not support transfer_epsilon > 0; "
+                "the finite-sample beta-binomial posterior assumes strict PPS"
+            )
+
+    def _discrete_prevalence_posterior(self, classif_predictions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if self._beta_params is None:
+            raise ValueError("aggregation_fit must be called before computing the finite-sample posterior")
+
+        predicted_positive_count, sample_size = self._predicted_positive_count(classif_predictions)
+        if sample_size <= 0:
+            raise ValueError("cannot quantify an empty sample")
+
+        grid = np.arange(sample_size + 1, dtype=float) / sample_size
+        params: dict = self._beta_params
+        log_mass = np.asarray(
+            [
+                _log_beta_binomial_convolution_pmf(
+                    predicted_positive_count=predicted_positive_count,
+                    true_positive_count=true_positive_count,
+                    sample_size=sample_size,
+                    tpr_alpha=params["tpr_alpha"],
+                    tpr_beta=params["tpr_beta"],
+                    fpr_alpha=params["fpr_alpha"],
+                    fpr_beta=params["fpr_beta"],
+                )
+                for true_positive_count in range(sample_size + 1)
+            ],
+            dtype=float,
+        )
+
+        log_norm = logsumexp(log_mass)
+        if not np.isfinite(log_norm):
+            raise ValueError("finite-sample posterior has no finite mass")
+
+        posterior_mass = np.exp(log_mass - log_norm)
+        return grid, posterior_mass
+
+    def _summarize_discrete_posterior(self, grid: np.ndarray, posterior_mass: np.ndarray) -> float:
+        if self.summary == "mean":
+            return float(np.sum(grid * posterior_mass))
+        if self.summary == "rounded_mean":
+            sample_size = len(grid) - 1
+            posterior_mean_count = float(np.sum(grid * posterior_mass) * sample_size)
+            count = int(np.clip(np.floor(posterior_mean_count + 0.5), 0, sample_size))
+            return float(grid[count])
+        if self.summary == "mode":
+            return float(grid[int(np.argmax(posterior_mass))])
+        raise RuntimeError(f"unexpected summary {self.summary}")
+
+
 class PushdownPACC(AggregativeSoftQuantifier, _PushdownACCBase):
     """
-    Pushdown-PACC estimates prevalence by propagating posterior uncertainty in TPR/FPR
-    under independent Beta posteriors induced by validation confusion estimates.
-    It uses probabilistic pseudo-counts from classifier confidences.
+    Uncertainty-propagating PACC for probabilistic classifiers.
+
+    Pushdown-PACC is the soft-output analogue of :class:`PushdownACC`. It
+    conditions on the observed mean positive posterior score in the unlabeled
+    sample and propagates validation-induced uncertainty in soft TPR/FPR
+    pseudo-counts through the PACC inverse.
+
+    Like Pushdown-ACC, this is a continuous calibration-uncertainty posterior
+    for a fixed test-sample statistic, not an exact finite-sample posterior over
+    the number of positives in the test sample.
 
     The method supports summary modes:
       - mean: Monte Carlo posterior mean of prevalence (default)
