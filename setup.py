@@ -109,6 +109,7 @@ setup(
     #
     #   py_modules=["my_module"],
     #
+    package_data={"quapy.method.multiclass": ["convolve.cpp"]},
     packages=find_packages(include=['quapy', 'quapy.*']),  # Required
 
     python_requires='>=3.8, <4',

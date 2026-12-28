@@ -30,6 +30,7 @@ AGGREGATIVE_METHODS = {
     aggregative.KDEyHD,
     # aggregative.OneVsAllAggregative,
     confidence.BayesianCC,
+    confidence.MulticlassFiniteSamplePushdownACC,
     confidence.DiscretePushdownACC,
     confidence.FiniteSamplePushdownACC,
     confidence.PushdownACC,
@@ -61,6 +62,7 @@ MULTICLASS_METHODS = {
     aggregative.KDEyCS,
     aggregative.KDEyHD,
     confidence.BayesianCC,
+    confidence.MulticlassFiniteSamplePushdownACC,
 }
 
 NON_AGGREGATIVE_METHODS = {

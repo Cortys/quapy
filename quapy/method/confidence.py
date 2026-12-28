@@ -1457,3 +1457,89 @@ class PushdownPACC(AggregativeSoftQuantifier, _PushdownACCBase):
             "fpr_beta": tn + self.beta_prior,
         }
         return self
+
+
+class _MarginalIntervals(ConfidenceIntervals):
+    """Intervals calculated directly from discrete posterior mass."""
+
+    def __init__(self, estimates):
+        self.means_, self.I_low, self.I_high = estimates
+
+
+class MulticlassFiniteSamplePushdownACC(AggregativeCrispQuantifier, WithConfidenceABC):
+    """Finite-sample UP-ACC for hard multiclass predictions.
+
+    Calibration rows have independent symmetric Dirichlet priors with parameter
+    prior. Target count compositions have equal prior mass. quantify_conf returns
+    the posterior mean and equal-tailed marginal intervals in classifier class
+    order. The confidence level applies separately to each class.
+
+    'auto' enumerates small problems and uses streamed informed importance
+    sampling otherwise. 'exact' forces enumeration within the allocation
+    budget, 'direct' uses four-class convolution, and 'quadrature' uses the
+    optional g++ kernel. 'importance' uses n_samples draws, reproducible
+    on each call for a fixed integer random_state.
+    """
+
+    def __init__(
+        self, classifier=None, fit_classifier=True, val_split=5, prior=0.5,
+        confidence_level=0.95, backend="auto", n_samples=16384, random_state=0,
+    ):
+        super().__init__(classifier, fit_classifier, val_split)
+        self.prior = prior
+        self.confidence_level = confidence_level
+        self.backend = backend
+        self.n_samples = n_samples
+        self.random_state = random_state
+
+    def _check_init_parameters(self):
+        if self.fit_classifier and self.val_split is None:
+            raise ValueError("Calibration requires a validation split")
+        if self.backend not in ("auto", "exact", "direct", "quadrature", "importance"):
+            raise ValueError("Unknown inference backend")
+        if not np.isfinite(self.prior) or self.prior <= 0:
+            raise ValueError("prior must be finite and positive")
+        if not isinstance(self.n_samples, (int, np.integer)) or self.n_samples < 1:
+            raise ValueError("n_samples must be a positive integer")
+        if not 0 < self.confidence_level < 1:
+            raise ValueError("confidence_level must be in (0, 1)")
+
+    def aggregation_fit(self, classif_predictions, labels):
+        self.calibration_ = confusion_matrix(labels, classif_predictions, labels=self.classes_)
+        if len(self.classes_) < 2 or self.calibration_.sum() != len(labels):
+            raise ValueError("Expected at least two classes and known calibration labels")
+        return self
+
+    def aggregate_conf(self, classif_predictions, confidence_level=None):
+        from quapy.method import multiclass as mc
+
+        level = self.confidence_level if confidence_level is None else confidence_level
+        predictions = np.asarray(classif_predictions)
+        if predictions.ndim != 1 or not predictions.size or not np.isin(predictions, self.classes_).all():
+            raise ValueError("Expected a nonempty vector of known class labels")
+        k = np.array([np.count_nonzero(predictions == label) for label in self.classes_])
+        m = len(predictions)
+        backend = self.backend
+        if backend in ("auto", "exact"):
+            feasible = (m + 1) ** (len(k) - 1) <= 2_000_000 and mc.cost(k) <= 2_000_000
+            if backend == "exact" and not feasible:
+                raise ValueError("Enumeration budget exceeded")
+            backend = "exact" if feasible else "importance"
+        if backend == "exact":
+            estimates = mc.Exact(self.calibration_, m, self.prior).summary(k, confidence_level=level)
+        else:
+            a = self.calibration_ + self.prior
+            if backend == "direct":
+                h = mc.direct_convolution(a, k)
+            elif backend == "quadrature":
+                h = mc.exact_rows(a, k)
+            else:
+                h, _ = mc.streamed(a, k, self.n_samples, np.random.default_rng(self.random_state))
+            estimates = mc.summary(h, confidence_level=level)
+        return estimates[0], _MarginalIntervals(estimates)
+
+    def aggregate(self, classif_predictions):
+        return self.aggregate_conf(classif_predictions)[0]
+
+    def quantify_conf(self, instances, confidence_level=None):
+        return self.aggregate_conf(self.classify(instances), confidence_level)
